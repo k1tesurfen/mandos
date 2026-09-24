@@ -5,8 +5,8 @@
 # Path to the shared clients YAML on your mounted Google Drive (see
 # mandos.team.yml.example). Per-user, because every Drive mount path differs.
 # Omit to run solo — clients then live in THIS file under a `clients:` key.
-team_config: /Users/you/Library/CloudStorage/GoogleDrive-you@example.com/Shared drives/team/mandos/clients.yml
+team_config: /Users/you/Library/CloudStorage/GoogleDrive-you@example.com/Shared drives/team/01_Global/mandos/mandos.team.yml
 
-# Google Drive projects root — the parent of each site's project folder. A client's
-# backups go to <cloud_base>/<project-folder>/100_Backup. Omit if you don't use cloud.
+# Google Drive projects root — the parent of every client's project folder
+# (<cloud_base>/<cloud_folder or domain>). Omit if you don't use the Drive.
 cloud_base: /Users/you/Library/CloudStorage/GoogleDrive-you@example.com/Shared drives/team/LIVE_WEB

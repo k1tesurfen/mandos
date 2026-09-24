@@ -1,29 +1,35 @@
 # mandos
 
-Internal client manager — the shared foundation our tools build on. Named for the
-Vala who keeps the records and knows every fate: Mandos owns **client identity**, the
-**SSH access** to their hostings, and the **Google Drive** paths where their data
-lives, so tools like `wpsite` and `aule` don't each reimplement them.
+Internal **keyholder** — the shared foundation our tools build on. Named for the Vala
+who keeps the records: Mandos knows **who our clients are**, **how to reach their
+servers** (SSH target + your key), and **where each client lives** (the site's path on
+the server, the project folder on Google Drive) — so tools like `wpsite` and `aule`
+don't each reimplement access.
+
+**Access only.** mandos knows nothing about WordPress updates, backups or maintenance;
+each tool keeps its own settings in its own registry (wpsite:
+`…/01_Global/wpsite/wpsite.team.yml`, next to mandos's). The two registries share only
+the client ID.
 
 > **Internal only.** The Go module path is the bare name `mandos` (not a URL), so it
 > is never fetched by `go get`, never sent to `proxy.golang.org` / `sum.golang.org`,
 > and can't be indexed by `pkg.go.dev`. It's a locally-built CLI; tools shell out to it.
 
-**Status: already adopted by `wpsite`.** wpsite reads the client list, SSH targets and
-cloud paths from mandos, and delegates SSH-key onboarding to `mandos client setup-key`
-— while keeping its own SSH *connection* multiplexing for backups/apply. A machine is
-configured once with `mandos config init` (below); after that wpsite's own config only
-needs `base_dir`.
+**Used by `wpsite`** for access: it reads `ssh`, `wp_root` and `cloud_folder` per client
+and `cloud base`, while keeping its own SSH *connection* multiplexing for backups/apply.
+SSH keys are installed with `mandos client setup-key` (wpsite never does it). A machine
+is configured once with `mandos config init` (below).
 
 ## What it does
 
-- **Client registry** — a shared `clients:` map (SSH target, WP root, cloud folder, …)
-  on a mounted Google Drive, edited comment-preservingly (like `yq -i`). Two layers: a
-  per-user **local** config points at the **team** file; team is authoritative.
+- **Client registry** — a shared `clients:` map with ACCESS fields only (`ssh`,
+  `wp_root`, `cloud_folder`, `domain`) on a mounted Google Drive, edited
+  comment-preservingly (like `yq -i`). Two layers: a per-user **local** config points at
+  the **team** file; team is authoritative.
 - **SSH access** — multiplexed connections to client servers (one auth, reused) and
   key onboarding (probe → `ssh-copy-id` → manual `authorized_keys` fallback on macOS).
-- **Google Drive** — resolve each client's backup dir, check availability (never
-  creating the project folder), and copy in atomically.
+- **Google Drive** — resolve each client's project folder and check it's reachable
+  (never creating it). What tools store inside is their business.
 
 ## Install
 
@@ -37,7 +43,7 @@ Requires Go, and at runtime: `ssh` (and `rsync`/`ssh-copy-id` where available).
 
 ```sh
 mandos config init \
-  --team-config "/…/GoogleDrive/…/mandos/clients.yml" \
+  --team-config "/…/GoogleDrive/…/01_Global/mandos/mandos.team.yml" \
   --cloud-base  "/…/GoogleDrive/…/LIVE_WEB"
 ```
 
@@ -50,15 +56,43 @@ See `mandos.yml.example` (local) and `mandos.team.yml.example` (shared). Full sc
 mandos client list [--json]
 mandos client get acme                 # all fields
 mandos client get acme ssh             # one field  -> ubuntu@acme-industrial.com
-mandos client add acme --ssh ubuntu@host --wp-root /var/www/acme
+mandos client add acme                 # guided wizard (see below)
+mandos client edit acme                # the same, with the current values as defaults
 mandos client setup-key acme           # (re)install your SSH key on the server
 mandos client remove acme
 
-mandos ssh acme -- wp core version     # run a command on the client's server
-mandos cloud path acme                 # -> …/acme.com/100_Backup
-mandos cloud available acme            # exit 0 if reachable, else 1
+mandos ssh acme -- uptime              # run a command on the client's server
+mandos cloud path acme                 # -> …/LIVE_WEB/acme.com (the project folder)
+mandos cloud available acme            # exit 0 if that folder exists, else 1
 mandos config path
+mandos help client add                 # every command also takes -h / --help
 ```
+
+### The add / edit wizard
+
+On a terminal, `mandos client add <name>` (or just `mandos client add`) asks step by
+step instead of taking a long flag command:
+
+1. **SSH user + host** — paste `user@host`, `user@host:2222` or a whole `ssh -p 2222
+   user@host` command: it's split for you, and stray carriage returns, spaces and quotes
+   from the paste are cleaned away.
+2. **Connection check** — port 22 first; only if nothing answers does it ask for the
+   port (stored only when it isn't 22).
+3. **Key** — `a` = automatic (your default key / agent), `1`-`9` = a key from `~/.ssh`
+   (only keys with both halves are offered). It's installed right away — the server may
+   ask for its password once — because the next step needs key login.
+4. **WordPress?** — yes: the server is searched for WordPress installs (several sites
+   can share a host) and you pick one, each shown with path, WP version and URL; likely
+   copies (staging clones, backup/old folders) are marked `(copy?)`. No: the client has
+   no `wp_root`, and wpsite won't manage it.
+5. **Live domain** — pre-filled from the chosen install's URL.
+6. **Drive project folder** — picked from the folders that exist under `cloud_base`.
+7. **Summary + confirm** — nothing is written to the registry before this; then a final
+   connection test.
+
+`mandos client edit <name>` walks the same steps with the current values as defaults
+(Enter keeps, `-` clears). With flags (`--ssh … --wp-root …` / `--no-wordpress`), `add`
+never prompts — that's what scripts and the GUI use.
 
 ### Password prompts (terminal or GUI)
 
@@ -82,7 +116,7 @@ exit codes. Example (Bash):
 ```sh
 target="$(mandos client get acme ssh)"
 if mandos cloud available acme; then
-  dest="$(mandos cloud path acme)/$(date +%Y%m%d_%H%M%S)"
+  project="$(mandos cloud path acme)"   # the tool decides what goes inside
   # …
 fi
 ```
@@ -99,11 +133,11 @@ machine — all by shelling out to this CLI. See its [README](mandos-gui/README.
 config/   two-layer local+team config resolution
 client/   client registry (list/get/set/add/remove), comment-preserving edits
 remote/   multiplexed SSH + key onboarding
-drive/    Google Drive path resolution, availability, atomic copy
+drive/    Google Drive project-folder resolution + availability
 cmd/mandos/  the CLI
 mandos-gui/  Tauri + React desktop front-end (shells out to the CLI)
 ```
 
 ## Env overrides
 
-`MANDOS_CONFIG`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`, `MANDOS_CLOUD_SUBDIR`.
+`MANDOS_CONFIG`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`.

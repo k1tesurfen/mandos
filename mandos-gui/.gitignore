@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Staged mandos CLI, built + copied in by scripts/stage-cli.sh at build time.
+src-tauri/resources/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

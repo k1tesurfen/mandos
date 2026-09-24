@@ -7,11 +7,14 @@
 package remote
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -56,11 +59,12 @@ func CloseMux() {
 // Run executes `ssh <target> <args...>` with multiplexing, wired to the current
 // process's stdin/stdout/stderr. Returns the ssh exit error (an *exec.ExitError,
 // whose ExitCode() the caller can propagate).
-func Run(target string, args ...string) error {
+func Run(target, port string, args ...string) error {
 	if err := SetupMux(); err != nil {
 		return err
 	}
-	a := append(muxArgs(), target)
+	a := append(muxArgs(), portOpts(port)...)
+	a = append(a, target)
 	a = append(a, args...)
 	cmd := exec.Command("ssh", a...)
 	cmd.Stdin = os.Stdin
@@ -70,23 +74,49 @@ func Run(target string, args ...string) error {
 }
 
 // Output runs a remote command and returns its stdout (stderr passes through).
-func Output(target string, args ...string) ([]byte, error) {
+func Output(target, port string, args ...string) ([]byte, error) {
 	if err := SetupMux(); err != nil {
 		return nil, err
 	}
-	a := append(muxArgs(), target)
+	a := append(muxArgs(), portOpts(port)...)
+	a = append(a, target)
 	a = append(a, args...)
 	cmd := exec.Command("ssh", a...)
 	cmd.Stderr = os.Stderr
 	return cmd.Output()
 }
 
+// identityOpts returns the ssh/ssh-copy-id options that pin authentication to one
+// explicit key, or nothing when no identity was given.
+//
+// IdentitiesOnly=yes matters as much as -i: without it ssh still offers every key in
+// the agent alongside the requested one, and a server with a low MaxAuthTries (3 is
+// common) disconnects with "Too many authentication failures" before the password
+// prompt that ssh-copy-id needs. With no identity we must stay silent — ssh-copy-id
+// takes the keys it installs from `ssh-add -L`, so pinning would leave it nothing.
+func identityOpts(identity string) []string {
+	if identity == "" {
+		return nil
+	}
+	return []string{"-i", identity, "-o", "IdentitiesOnly=yes"}
+}
+
+// portOpts returns "-p <port>" for a non-default port, nothing for "" or "22". The
+// registry stores a port only when it isn't 22, so almost every call passes "".
+// (ssh and ssh-copy-id both take -p.)
+func portOpts(port string) []string {
+	if port == "" || port == "22" {
+		return nil
+	}
+	return []string{"-p", port}
+}
+
 // SetupKey ensures key-based SSH auth to target works. It probes first (BatchMode,
 // accept-new host key) and returns nil if the key already works; otherwise it installs
 // the key via ssh-copy-id, or — on macOS, which ships no ssh-copy-id — appends the
 // public key to the remote authorized_keys manually. identity is optional (a private
-// key path); empty means "use the default key".
-func SetupKey(target, identity string) error {
+// key path); empty means "use the default key". port "" / "22" = the default port.
+func SetupKey(target, port, identity string) error {
 	// With no explicit identity, make sure the user actually has a default key to
 	// install (a fresh Mac has none) — generate one before probing.
 	if identity == "" {
@@ -96,9 +126,8 @@ func SetupKey(target, identity string) error {
 	}
 
 	probe := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new"}
-	if identity != "" {
-		probe = append(probe, "-i", identity)
-	}
+	probe = append(probe, identityOpts(identity)...)
+	probe = append(probe, portOpts(port)...)
 	probe = append(probe, target, "true")
 	if exec.Command("ssh", probe...).Run() == nil {
 		return nil // key-based auth already works
@@ -111,9 +140,8 @@ func SetupKey(target, identity string) error {
 
 	if _, err := exec.LookPath("ssh-copy-id"); err == nil {
 		a := []string{"-o", "StrictHostKeyChecking=accept-new"}
-		if identity != "" {
-			a = append(a, "-i", identity)
-		}
+		a = append(a, identityOpts(identity)...)
+		a = append(a, portOpts(port)...)
 		a = append(a, target)
 		c := exec.Command("ssh-copy-id", a...)
 		c.Env = append(os.Environ(), apEnv...)
@@ -130,8 +158,11 @@ func SetupKey(target, identity string) error {
 	if err != nil {
 		return err
 	}
-	c := exec.Command("ssh", "-o", "StrictHostKeyChecking=accept-new", target,
+	fallback := append([]string{"-o", "StrictHostKeyChecking=accept-new"}, identityOpts(identity)...)
+	fallback = append(fallback, portOpts(port)...)
+	fallback = append(fallback, target,
 		"umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys")
+	c := exec.Command("ssh", fallback...)
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin = strings.NewReader(string(data))
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
@@ -243,4 +274,197 @@ func FindPubKey(identity string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no SSH public key found in ~/.ssh (id_ed25519/id_rsa/id_ecdsa) — generate one with ssh-keygen")
+}
+
+// ---------------------------------------------------------------------------
+// Connection probe, key list, WordPress search (used by the client wizards)
+// ---------------------------------------------------------------------------
+
+// ProbeResult classifies a non-interactive connection attempt.
+type ProbeResult int
+
+const (
+	// ProbeOK: connected and key authentication works.
+	ProbeOK ProbeResult = iota
+	// ProbeAuth: the server answered, but key auth isn't set up yet (or was refused).
+	// The host and port are right — installing a key is the next step.
+	ProbeAuth
+	// ProbeUnreachable: no SSH server answered (refused, timeout, unknown host, …) —
+	// the host or the port is wrong.
+	ProbeUnreachable
+)
+
+// Probe tries `ssh <target> true` without any prompt (BatchMode) and classifies the
+// outcome. The second value is ssh's own message, for the user.
+func Probe(target, port, identity string) (ProbeResult, string) {
+	a := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"}
+	a = append(a, identityOpts(identity)...)
+	a = append(a, portOpts(port)...)
+	a = append(a, target, "true")
+	var errb strings.Builder
+	c := exec.Command("ssh", a...)
+	c.Stdin = strings.NewReader("")
+	c.Stderr = &errb
+	err := c.Run()
+	if err == nil {
+		return ProbeOK, ""
+	}
+	msg := strings.TrimSpace(errb.String())
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		// ssh itself couldn't run (missing, broken): nothing was reached at all.
+		return ProbeUnreachable, "cannot run ssh: " + err.Error()
+	}
+	if ee.ExitCode() != 255 {
+		// ssh reports its OWN failures as 255; anything else is the remote command's
+		// status — we got in (and `true` shouldn't fail, but the connection is fine).
+		return ProbeOK, ""
+	}
+	for _, m := range authMarkers {
+		if strings.Contains(msg, m) {
+			return ProbeAuth, msg
+		}
+	}
+	// Refused, timeout, unknown host, or any other connection-level failure: the
+	// host/port is what needs attention.
+	return ProbeUnreachable, msg
+}
+
+// authMarkers are ssh's messages for "the server answered, but didn't let us in (yet)".
+var authMarkers = []string{
+	"Permission denied", "Too many authentication failures", "Authentication failed",
+	"Host key verification failed", "no matching host key type", "Connection closed by authenticating user",
+}
+
+// Key is one of the user's SSH keys: a private key with its .pub next to it.
+type Key struct {
+	Private string // path of the private key (what -i takes)
+	Name    string // file name, e.g. "id_ed25519"
+	Type    string // e.g. "ssh-ed25519"
+	Comment string // the key's comment, usually user@host
+}
+
+// ListKeys returns the keys in ~/.ssh that have BOTH halves (a lone .pub can't be used
+// to log in), the usual defaults first (id_ed25519, id_rsa, id_ecdsa), then by name.
+func ListKeys() ([]Key, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	pubs, _ := filepath.Glob(filepath.Join(home, ".ssh", "*.pub"))
+	rank := map[string]int{"id_ed25519": 0, "id_rsa": 1, "id_ecdsa": 2}
+	var keys []Key
+	for _, pub := range pubs {
+		priv := strings.TrimSuffix(pub, ".pub")
+		if _, err := os.Stat(priv); err != nil {
+			continue
+		}
+		k := Key{Private: priv, Name: filepath.Base(priv)}
+		if b, err := os.ReadFile(pub); err == nil {
+			f := strings.Fields(string(b))
+			if len(f) > 0 {
+				k.Type = f[0]
+			}
+			if len(f) > 2 {
+				k.Comment = strings.Join(f[2:], " ")
+			}
+		}
+		keys = append(keys, k)
+	}
+	sort.SliceStable(keys, func(i, j int) bool {
+		ri, iok := rank[keys[i].Name]
+		rj, jok := rank[keys[j].Name]
+		switch {
+		case iok && jok:
+			return ri < rj
+		case iok != jok:
+			return iok
+		}
+		return keys[i].Name < keys[j].Name
+	})
+	return keys, nil
+}
+
+// WPInstall is one WordPress install found on a server.
+type WPInstall struct {
+	Root    string // absolute path of the install (the dir holding wp-settings.php)
+	Version string // from wp-includes/version.php
+	URL     string // home URL via wp-cli; empty when wp-cli can't tell
+	Copy    bool   // looks like a staging/backup copy (path or URL heuristics)
+}
+
+// findWPScript runs on the SERVER (piped to `sh -s`). It looks for
+// wp-includes/version.php below the usual web roots — pruning wp-content, node_modules
+// and VCS dirs, so uploads are never walked — resolves symlinks so an install reached
+// twice is listed once, and prints "WPI<TAB>root<TAB>version<TAB>url" per install.
+const findWPScript = `
+for b in "$HOME" /var/www /srv /html /home/www; do
+  [ -d "$b" ] && (cd "$b" 2>/dev/null && pwd -P)
+done | sort -u | while IFS= read -r b; do
+  find "$b" -maxdepth 7 \( -name wp-content -o -name node_modules -o -name .git -o -name .cache -o -name .Trash \) -prune \
+    -o -path '*/wp-includes/version.php' -print 2>/dev/null
+done | sed 's#/wp-includes/version.php$##' | while IFS= read -r r; do
+  [ -f "$r/wp-settings.php" ] || continue
+  (cd "$r" 2>/dev/null && pwd -P)
+done | sort -u | while IFS= read -r r; do
+  v=$(sed -n "s/^\$wp_version = '\([^']*\)'.*/\1/p" "$r/wp-includes/version.php" 2>/dev/null | head -1)
+  u=""
+  if command -v wp >/dev/null 2>&1; then
+    u=$(cd "$r" && wp option get home --skip-plugins --skip-themes 2>/dev/null </dev/null | tr -d '\r' | grep -E '^https?://' | head -1)
+  fi
+  printf 'WPI\t%s\t%s\t%s\n' "$r" "$v" "$u"
+done
+`
+
+// copyRe matches path segments / hosts that usually mean "a copy of a site".
+var copyRe = regexp.MustCompile(`(?i)(^|[-_./])(staging|stage|stg|wpstg|backups?|bak|old|alt|tmp|temp|test|dev|copy|clone|kopie|sicherung)([-_.0-9/]|$)`)
+
+// FindWordPress lists the WordPress installs on the server — real sites first, likely
+// copies (staging clones, backup/old/tmp folders) after, each group by path.
+func FindWordPress(target, port string) ([]WPInstall, error) {
+	out, err := Script(target, port, findWPScript)
+	if err != nil {
+		return nil, err
+	}
+	var found []WPInstall
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(f) < 4 || f[0] != "WPI" || !filepath.IsAbs(f[1]) {
+			continue
+		}
+		w := WPInstall{Root: f[1], Version: f[2], URL: f[3]}
+		host := w.URL
+		if i := strings.Index(host, "://"); i >= 0 {
+			host = host[i+3:]
+		}
+		w.Copy = copyRe.MatchString(w.Root) || copyRe.MatchString(host)
+		found = append(found, w)
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		if found[i].Copy != found[j].Copy {
+			return !found[i].Copy
+		}
+		return found[i].Root < found[j].Root
+	})
+	return found, nil
+}
+
+// Script runs a shell script on the server (piped to `sh -s`, so its quoting is never
+// re-parsed by a remote shell) and returns its stdout. Non-interactive (BatchMode).
+func Script(target, port, script string) ([]byte, error) {
+	if err := SetupMux(); err != nil {
+		return nil, err
+	}
+	a := append(muxArgs(), "-o", "BatchMode=yes")
+	a = append(a, portOpts(port)...)
+	a = append(a, target, "sh -s")
+	cmd := exec.Command("ssh", a...)
+	cmd.Stdin = strings.NewReader(script)
+	var errb strings.Builder
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	if err != nil {
+		return out, fmt.Errorf("%v: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return out, nil
 }

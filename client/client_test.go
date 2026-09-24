@@ -113,13 +113,13 @@ func TestCommentPreservation(t *testing.T) {
 }
 
 func TestUnsetAndRemove(t *testing.T) {
-	teamFile(t, "clients:\n  acme:\n    ssh: u@a\n    wp_root: /v\n    cloud_dir: /x\n")
+	teamFile(t, "clients:\n  acme:\n    ssh: u@a\n    wp_root: /v\n    domain: acme.com\n")
 
-	if err := Unset("acme", "cloud_dir"); err != nil {
+	if err := Unset("acme", "domain"); err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := GetField("acme", "cloud_dir"); v != "" {
-		t.Errorf("cloud_dir after Unset = %q, want empty", v)
+	if v, _ := GetField("acme", "domain"); v != "" {
+		t.Errorf("domain after Unset = %q, want empty", v)
 	}
 	// Unset of a missing key is a no-op (no error).
 	if err := Unset("acme", "not-there"); err != nil {
@@ -203,5 +203,18 @@ func TestSoloFallbackToLocalFile(t *testing.T) {
 	}
 	if v, _ := GetField("soloco", "ssh"); v != "u@solo" {
 		t.Errorf("solo GetField(ssh) = %q", v)
+	}
+}
+
+// `clients: {}` (how a fresh file often starts) must not turn new entries into one-line
+// flow YAML.
+func TestSetOnEmptyFlowMapWritesBlockStyle(t *testing.T) {
+	f := teamFile(t, "clients: {}\n")
+	if err := Set("acme", "ssh", "u@a"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(f)
+	if strings.Contains(string(b), "{") {
+		t.Errorf("flow style leaked:\n%s", b)
 	}
 }

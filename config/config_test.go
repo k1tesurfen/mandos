@@ -13,7 +13,6 @@ func TestMain(m *testing.M) {
 	os.Setenv("MANDOS_CONFIG", filepath.Join(dir, "mandos.yml"))
 	os.Unsetenv("MANDOS_TEAM_CONFIG")
 	os.Unsetenv("MANDOS_CLOUD_BASE")
-	os.Unsetenv("MANDOS_CLOUD_SUBDIR")
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

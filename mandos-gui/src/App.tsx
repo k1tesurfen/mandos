@@ -17,6 +17,9 @@ interface FieldDef {
 }
 
 // Note the German wording: the production site is called "Live", never "Produktion".
+// ACCESS fields only — mandos is the keyholder. WordPress/maintenance settings (local
+// host, backup temp dir, login path, hold lists, …) belong to wpsite's own registry
+// (`wpsite show|hold|manual <client>`), never here.
 const FIELDS: FieldDef[] = [
   { key: "ssh", label: "SSH-Ziel", placeholder: "benutzer@server", required: true, addFlag: "ssh",
     hint: "Benutzer und Server für den SSH-Zugang, z. B. web123@ssh.hoster.de." },
@@ -24,16 +27,8 @@ const FIELDS: FieldDef[] = [
     hint: "Absoluter Pfad zur WordPress-Installation auf dem Server." },
   { key: "domain", label: "Live-Domain", placeholder: "beispiel.de", addFlag: "domain",
     hint: "Die Live-Domain der Website – wird für die Cloud-Zuordnung genutzt." },
-  { key: "local_host", label: "Lokaler .test-Host", placeholder: "kunde.test", addFlag: "local-host",
-    hint: "Überschreibt den lokalen Host der Kopie (Standard: aus der Domain abgeleitet)." },
   { key: "cloud_folder", label: "Cloud-Projektordner", placeholder: "beispiel.de", addFlag: "cloud-folder",
     hint: "Name des Projektordners in Google Drive (portabel – bevorzugt gegenüber dem festen Pfad)." },
-  { key: "cloud_dir", label: "Cloud-Backup-Pfad", placeholder: "/…/LIVE_WEB/…/100_Backup", addFlag: "cloud-dir",
-    hint: "Absoluter Backup-Pfad in Drive (maschinenspezifisch – nur wenn nötig)." },
-  { key: "remote_tmp", label: "Temp-Verzeichnis (Server)", placeholder: "/tmp", addFlag: "remote-tmp",
-    hint: "Überschreibt das temporäre Verzeichnis auf dem Server während des Backups." },
-  { key: "login_path", label: "WP-Login-Pfad", placeholder: "/wp-admin/",
-    hint: "Abweichender Login-Pfad, z. B. bei WPS Hide Login. (Nur über Bearbeiten setzbar.)" },
 ];
 
 // A DNS-label-safe client name (mirrors mandos ValidName): lowercase letters, digits
@@ -210,7 +205,7 @@ function App() {
     log(`$ mandos cloud path/available ${selected}\n`);
     try {
       const info = await invoke<CloudInfo>("cloud_info", { name: selected });
-      log(`Cloud-Pfad: ${info.path}\nErreichbar: ${info.available ? "ja" : "nein (Drive nicht eingehängt oder Projektordner fehlt)"}\n`);
+      log(`Projektordner: ${info.path}\nErreichbar: ${info.available ? "ja" : "nein (Drive nicht eingehängt oder Projektordner fehlt)"}\n`);
     } catch (err: any) {
       log(`[Fehler] ${err}\n`);
     } finally {
@@ -438,7 +433,7 @@ function App() {
                     <span className="action-title">Cloud prüfen</span>
                     <span className="action-cmd">mandos cloud path/available</span>
                   </div>
-                  <p className="action-desc">Zeigt den Backup-Ordner dieses Kunden in Google Drive und ob er gerade erreichbar ist.</p>
+                  <p className="action-desc">Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist.</p>
                 </button>
 
                 <button
@@ -450,7 +445,7 @@ function App() {
                     <span className="action-title">Entfernen</span>
                     <span className="action-cmd">mandos client remove</span>
                   </div>
-                  <p className="action-desc">Löscht den Kunden aus der geteilten Registry. Backups in der Cloud bleiben erhalten. Unwiderruflich.</p>
+                  <p className="action-desc">Löscht den Zugangseintrag des Kunden aus der geteilten Registry. Der Projektordner in Google Drive bleibt unberührt. Unwiderruflich.</p>
                 </button>
               </div>
             </div>
@@ -591,7 +586,7 @@ function App() {
               <p>
                 Du bist dabei, den Kunden <strong>{confirmRemove}</strong> unwiderruflich aus der geteilten Registry zu löschen.
               </p>
-              <p className="confirm-desc">Backups in der Cloud bleiben erhalten. Der Eintrag (SSH-Zugang, Cloud-Zuordnung) geht verloren.</p>
+              <p className="confirm-desc">Der Projektordner in Google Drive bleibt unberührt. Der Eintrag (SSH-Zugang, Cloud-Zuordnung) geht verloren.</p>
               <div className="confirm-form">
                 <label htmlFor="confirm-input">Zum Bestätigen bitte <strong>{confirmRemove}</strong> eingeben:</label>
                 <input

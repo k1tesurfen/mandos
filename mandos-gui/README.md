@@ -13,7 +13,7 @@ and streams its output. No logic lives in the GUI — install/build `mandos` fir
   (SSH target, WP root, cloud folder, Live-Domain, …) in an editable form. **Speichern**
   applies only the changed fields via `mandos client set` / `unset`.
 - Per-client actions: **SSH-Schlüssel installieren** (`client setup-key`), **SSH testen**
-  (`ssh … -- uname -a`), **Cloud prüfen** (`cloud path` + `cloud available`), and
+  (`ssh … -- uname -a`), **Cloud prüfen** (`cloud path` + `cloud available` — the client's Drive project folder), and
   **Entfernen** (`client remove`, with a type-the-name confirmation).
 - **Neuer Kunde** — a form that runs `mandos client add …` (with an optional
   “SSH-Schlüssel jetzt installieren” checkbox → `--no-key` when off).
@@ -37,8 +37,16 @@ npm run tauri dev
 
 ```sh
 npm install
-npm run tauri build      # .app / .dmg under src-tauri/target/release/bundle/
+npm run tauri build      # → mandos.app / mandos_<ver>_aarch64.dmg under src-tauri/target/release/bundle/
 ```
+
+The build product is **`mandos.app`** (`productName: "mandos"`, id `com.beren.mandos` —
+distinct from wpsite's `com.beren.wpsite`). `beforeBuildCommand` runs `npm run build:app`,
+which first `scripts/stage-cli.sh` **builds the `mandos` Go binary and stages it into the
+app** (`src-tauri/resources/cli/bin/mandos` → `Contents/Resources/cli/bin/mandos`), so the
+bundle carries its own CLI. This needs a Go toolchain on the packager's machine (colleagues
+don't — they receive the prebuilt binary). The wpsite suite installer (`wpsite` repo →
+`dist/install.command`) symlinks `/usr/local/bin/mandos` from inside this bundle.
 
 ## Validation
 

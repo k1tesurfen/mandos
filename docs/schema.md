@@ -7,33 +7,37 @@ Mandos uses two YAML files.
 `~/.config/mandos/mandos.yml` (override with `MANDOS_CONFIG`). Machine-specific only.
 
 ```yaml
-team_config: /path/on/Drive/mandos/clients.yml   # shared client registry (below)
+team_config: /path/on/Drive/mandos/mandos.team.yml   # shared client registry (below)
 cloud_base:  /path/on/Drive/LIVE_WEB             # Google Drive projects root
 ```
 
 - **`team_config`** — path to the shared clients file on your mounted Drive. Per-user,
   because every Drive mount path differs. Omit to run solo (clients then live in this
   file under a `clients:` key).
-- **`cloud_base`** — parent of each site's project folder. Backups resolve to
-  `<cloud_base>/<project-folder>/100_Backup`. Omit if you don't use cloud.
+- **`cloud_base`** — the Drive projects root: parent of every client's project folder.
+  Omit if you don't use the Drive.
 
 ## Team config (shared on Google Drive — the source of truth)
 
 Holds only the `clients:` map. Never put machine-specific paths here.
 
+**mandos is the keyholder — ACCESS data only.** A client entry says how to reach the
+server and where the client lives, nothing about WordPress or maintenance. Tool-specific
+settings (e.g. wpsite's hold lists, deactivate lists, login path, backup temp dir) live
+in each tool's OWN registry — for wpsite that's `…/01_Global/wpsite/wpsite.team.yml`,
+next to this file. mandos must stay usable without any WordPress context.
+
 ```yaml
 clients:
   <name>:
     ssh: user@host            # REQUIRED — SSH target for the production server
-    wp_root: /abs/path        # REQUIRED — absolute path to the WordPress install
-    remote_tmp: ~/.tmp        # optional — remote staging dir override
-    local_host: name.test     # optional — local hostname override
-    login_path: /geheim-login # optional — custom wp-admin/login path (default /wp-admin/)
+    port: "2222"              # optional — ONLY when the SSH port isn't 22
+    wp_root: /abs/path        # where the WordPress install lives on that server;
+                              # ABSENT = not a WordPress client (tools like wpsite skip it)
     domain: example.com       # optional — production domain (derives the Drive folder)
     cloud_folder: example.de  # optional — PORTABLE Drive project-folder NAME under cloud_base
-    cloud_dir: /abs/…/100_Backup  # optional — absolute Drive dir (machine-specific; discouraged)
-    # Tools may add their own keys here (e.g. deactivate_plugins, review_pages).
-    # Mandos preserves unknown keys and comments on edit.
+    # mandos preserves unknown keys and comments on edit, but do NOT add tool/WordPress
+    # settings here — put them in the tool's own registry.
 ```
 
 `<name>` must be a DNS label: lowercase letters, digits and hyphens, not starting or
@@ -52,15 +56,14 @@ precedence logic. A configured-but-missing team file (Drive unmounted) makes rea
 error and **writes refuse**, so a client is never silently written where the team
 can't see it.
 
-### Cloud path resolution
+### Project folder resolution
 
-`mandos cloud path <name>` resolves in this order:
+`mandos cloud path <name>` prints the client's **project folder**:
 
-1. `cloud_dir` — used verbatim (absolute).
-2. `<cloud_base>/<cloud_folder>/100_Backup`.
-3. `<cloud_base>/<domain>/100_Backup`.
+1. `<cloud_base>/<cloud_folder>`
+2. `<cloud_base>/<domain>`
 
-Errors if none of `cloud_dir`/`cloud_folder`/`domain` is set (or `cloud_base` is
-needed but unset). The `100_Backup` subfolder name is overridable via
-`MANDOS_CLOUD_SUBDIR`. Mandos writes only inside that subfolder and **never creates the
-project (domain) folder** — `cloud available` returns false until it exists.
+It errors if neither field is set, or `cloud_base` is unset. `mandos cloud available
+<name>` exits 0 only when that folder exists. mandos **never creates** a project folder
+(it's the site's shared working folder, made by humans) and knows nothing about what
+tools keep inside it — wpsite, for example, resolves its own `100_Backup` subfolder.

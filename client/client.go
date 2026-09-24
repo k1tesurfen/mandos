@@ -1,4 +1,4 @@
-// Package client is the client registry: read/list/get + comment-preserving
+// Package client is the ACCESS registry: read/list/get + comment-preserving
 // add/edit/remove on the shared `clients:` map (see package config for where that
 // map physically lives). Writes edit the YAML via the node API — like `yq -i` — so
 // human comments in the shared team file survive edits.
@@ -15,23 +15,25 @@ import (
 	"mandos/config"
 )
 
-// Client is the typed view of one entry in the `clients:` map. Core fields are
-// promoted; any other keys (e.g. deactivate_plugins, review_pages — tool-specific)
-// are preserved in Extra so a round-trip never drops them.
+// Client is the typed view of one entry in the `clients:` map. mandos is the
+// keyholder, so only ACCESS fields are typed: how to reach the server (ssh, plus port
+// when it isn't 22), where the site lives on it (wp_root — absent for a client that
+// isn't a WordPress site), and where the client lives on the Drive (cloud_folder,
+// domain). Tool settings don't belong in this registry; any other key that is present
+// anyway is preserved untouched in Extra, so a round-trip never drops data.
 type Client struct {
 	Name        string         `yaml:"-"`
 	SSH         string         `yaml:"ssh,omitempty"`
-	WPRoot      string         `yaml:"wp_root,omitempty"`
-	RemoteTmp   string         `yaml:"remote_tmp,omitempty"`
-	LocalHost   string         `yaml:"local_host,omitempty"`
-	CloudDir    string         `yaml:"cloud_dir,omitempty"`
+	Port        string         `yaml:"port,omitempty"`    // only when not 22
+	WPRoot      string         `yaml:"wp_root,omitempty"` // empty = not a WordPress client
 	CloudFolder string         `yaml:"cloud_folder,omitempty"`
 	Domain      string         `yaml:"domain,omitempty"`
 	Extra       map[string]any `yaml:",inline"`
 }
 
-// nameRe mirrors wpsite's _valid_site_name: a DNS label — lowercase letters, digits
-// and hyphens, not starting or ending with a hyphen.
+// nameRe: a DNS label — lowercase letters, digits and hyphens, not starting or ending
+// with a hyphen. Tools use the client name in hostnames and container names (wpsite's
+// _valid_site_name applies the same rule), so it must be strict.
 var nameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 // ValidName reports whether name is a DNS-label-safe client name.
@@ -160,6 +162,9 @@ func Set(name, key, value string) error {
 	}
 	cm := mapGet(cn, name)
 	if cm == nil {
+		// A fresh file often says `clients: {}` (flow style); the new entry would inherit
+		// that and land on one line. Registries are block style — switch it back.
+		cn.Style &^= yaml.FlowStyle
 		cm = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		mapSet(cn, name, cm)
 	}

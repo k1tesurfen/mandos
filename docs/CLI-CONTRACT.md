@@ -1,0 +1,165 @@
+# mandos CLI contract (for downstream consumers)
+
+**Status: STABLE. Do not break without a coordinated migration.**
+
+`mandos` is a shared foundation. Other tools — chiefly **`wpsite`** (`~/git/wpsite`),
+and its Tauri GUI **wpsite.app** — shell out to the `mandos` CLI and parse its output.
+They do **not** import mandos code and do **not** talk to the mandos GUI; the CLI's
+command surface, output format, and exit codes ARE the integration API.
+
+This document is the frozen surface. If you are an agent or contributor changing mandos,
+**treat everything in the "Guaranteed surface" section below as an API you must not
+break.** You may freely change anything under "Explicitly NOT part of the contract".
+When a guaranteed behavior genuinely must change, that is a breaking change: update this
+file, bump a version, and update every consumer in the same change set (grep the wpsite
+repo for `MANDOS_BIN` and `/usr/local/bin/mandos`).
+
+---
+
+## Invocation basics (guaranteed)
+
+- **Binary name:** `mandos`, resolvable on `PATH`.
+- **Install location:** `/usr/local/bin/mandos`. wpsite.app (the GUI) **hardcodes this
+  absolute path** in `src-tauri/src/lib.rs`. The wpsite CLI resolves it via `PATH`
+  (`MANDOS_BIN`, default `mandos`). Do not move the installed binary elsewhere.
+- **Stream discipline (critical):** machine-readable values go to **stdout only**.
+  All diagnostics, warnings, and errors go to **stderr**. Consumers parse stdout and
+  will break if a warning/log line ever leaks into it. Keep `warn()`/`die()` on stderr.
+- **Exit codes are semantic:** `0` = success; non-zero = failure (with `has`/`available`
+  using the exit code itself as the answer — see below). Do not change a command from
+  "empty output + exit 0" to "error + exit 1" or vice versa.
+
+---
+
+## Guaranteed surface
+
+Each row is a promise: the command name, its arguments, its **stdout** shape, and its
+**exit code** must stay as described. Column "Consumer" notes who depends on it.
+
+### `client`
+
+| Command | Args | stdout on success | Exit codes | Consumer |
+|---|---|---|---|---|
+| `client list` | — | client names, **one per line** | `0` ok | `access_clients` (who has access) |
+| `client has <name>` | name | *(none required)* | `0` exists / `1` missing | `access_has`, `require_access` |
+| `client get <name> <key>` | name, key | the field value, single line | `0`; **field missing but client exists → empty stdout + exit `0`**; client not found → stderr + exit `1` | `client_get` (ssh, wp_root, cloud_folder) |
+| `client get <name>` | name | all fields (`key: value` per line) | `0` | (human/inspection) |
+| `client set <name> <key> <value>` | name, key, value | *(none required)* | `0` ok | `client_set` |
+| `client unset <name> <key>` | name, key | *(none required)* | `0` ok | `client_unset` (`wpsite migrate-registry`) |
+| `client remove <name>` | name | human confirmation (stdout ok) | `0` ok; missing client → exit `1` | user-invoked (wpsite never removes access) |
+| `client setup-key <name> [--identity <key>]` | name (+ flag) | human confirmation | `0` ok / non-zero on failure | user-invoked (wpsite no longer installs keys) |
+| `client add <name> …` | see flags below | human confirmation | `0` ok | mandos GUI (flags); users (wizard) |
+| `client edit <name>` | name | human output | `0` ok | users only (interactive; refuses without a terminal) |
+
+**`client get` field-missing semantics are load-bearing.** wpsite reads *optional*
+fields (e.g. `cloud_folder`) and relies on "absent field → empty string, exit 0" to
+apply its default. Returning a non-zero exit for a missing-but-optional field would
+change behavior. (Client-not-found → exit 1 is fine and expected.)
+
+**Client field keys must remain free-form and stable.** `set`/`get`/`unset` accept
+arbitrary keys today (no whitelist). wpsite reads these access keys — do not rename
+them or stop accepting them:
+
+```
+ssh          port          wp_root       cloud_folder  domain
+```
+
+`port` is present ONLY when the SSH port isn't 22 — consumers must treat "absent" as 22
+and pass `-p` otherwise (wpsite: `_ssh_use_client` → `wpsite_ssh`). `wp_root` absent means
+**not a WordPress client** — wpsite refuses to manage such a client.
+
+WordPress/maintenance keys (`remote_tmp`, `local_host`, `cloud_dir`, `login_path`,
+`deactivate_plugins`, `review_*`, hold lists) are NOT mandos's: they live in wpsite's own
+registry since the registry split (`wpsite migrate-registry` moved them once, via
+`client get` + `client unset`).
+
+`client add` in **flag mode** (any `--ssh` given, or no terminal) never prompts. `--ssh`
+is required, plus EXACTLY ONE of `--wp-root <abs path>` / `--no-wordpress` (so a
+forgotten flag can't silently create a "not WordPress" client). Without `--ssh` on a
+terminal it runs the wizard. Flags:
+
+```
+--ssh <user@host>   --wp-root <abs path>   --no-wordpress   --port <n>
+--cloud-folder      --domain               --identity       --no-key
+```
+
+### `cloud`
+
+| Command | stdout on success | Exit codes | Consumer |
+|---|---|---|---|
+| `cloud base` | the Drive projects root (`cloud_base`); **may be empty** | `0` (even when empty) | `config_cloud_base`, GUI `get_setup_status` |
+| `cloud path <name>` | the client's Drive **project folder** (`<cloud_base>/<cloud_folder\|domain>`) | `0`; `1` if neither field / no cloud_base | mandos GUI (wpsite resolves its own dirs) |
+| `cloud available <name>` | `available` / `unavailable` | `0` project folder exists / `1` not | mandos GUI |
+
+**0.2.0 (breaking, coordinated):** `cloud path` used to print `<…>/100_Backup` — wpsite's
+backup subfolder — and honoured a `cloud_dir` override and `MANDOS_CLOUD_SUBDIR`. Backups
+are the tool's business, so mandos now answers only "where does this client live on the
+Drive". The only consumer, the mandos GUI, was updated in the same change; wpsite never
+called it.
+
+`cloud base` returning **empty + exit 0** when unset is the "cloud sync off / not
+configured yet" signal. Keep it. Do not make it error when unset.
+
+### `config`
+
+| Command | stdout on success | Exit codes | Consumer |
+|---|---|---|---|
+| `config get team-config` | resolved team-file path; **may be empty** | `0` | `_team_config_path`, GUI `get_setup_status` |
+| `config get cloud-base` | resolved `cloud_base`; may be empty | `0` | (parity with `cloud base`) |
+| `config get local` | local config path | `0` | (inspection) |
+| `config init --team-config <p> [--cloud-base <p>]` | human confirmation | `0` ok | `wpsite setup` + wpsite.app first-run screen |
+
+`config get team-config` and `cloud base` are how **wpsite.app's first-run setup screen**
+decides whether the machine is onboarded (empty = not configured → show setup). Both must
+stay empty-on-unset + exit 0.
+
+`config init` is the write path both `wpsite setup` (CLI) and the wpsite.app setup screen
+drive. Keep the flag names `--team-config` and `--cloud-base` and the "only overwrite the
+flags you pass" merge behavior.
+
+---
+
+## Explicitly NOT part of the contract (free to change)
+
+- **The mandos GUI** (`mandos-gui/`, its bundle name/identifier, e.g. renaming to
+  `mandos.app`). wpsite never references it. Rename/restructure freely — just give it a
+  bundle identifier distinct from `com.beren.wpsite`.
+- **Human-facing wording** of confirmation lines and usage/help text (anything not
+  parsed: `Added client "x".`, `SSH key OK for …`, `usage()`, `helpTexts`). What IS
+  guaranteed: every command and subcommand answers `-h`/`--help` (first argument) with
+  its help on **stdout** and exit `0` — and only the FIRST argument counts, so a later
+  `--help` is a literal value (`client set acme note --help`) and everything after
+  `ssh <name>` goes to the server.
+- **`--json` output shape** (wpsite parses the plain line-based output, not `--json`).
+- **The `askpass` internal subcommand** (SSH_ASKPASS bridge; undocumented, not consumed).
+- **`ssh <name> -- <cmd>`** exists but wpsite does **not** route through it (it runs its
+  own SSH connection layer). Changing it won't affect wpsite today.
+- **Internal implementation, config file layout, `version` string, added NEW commands or
+  NEW optional flags** (additive changes are safe).
+
+---
+
+## How to check you haven't broken it
+
+`cmd/mandos/cli_test.go` runs the real CLI (the test binary re-executes itself as
+`mandos`) against a throwaway config and pins the surface above: help on every command,
+"empty + exit 0" for unset values, exit 1 + stderr for unknown clients, stdout/stderr
+discipline, comment-preserving writes, `cloud path` = project folder, and `client add`
+accepting access fields only. `make test` runs it.
+
+From the wpsite repo, its test suite pins this same interface via a stub
+(`test/fixtures/mandos-stub`) that must stay in sync with these adapters — so wpsite's
+`bats test/` is effectively a contract test for the shape above. The exact call sites:
+
+- wpsite CLI adapters: `~/git/wpsite/lib/common.sh` (grep `MANDOS_BIN`).
+- wpsite GUI: `~/git/wpsite/wpsite-gui/src-tauri/src/lib.rs` (grep `mandos`).
+
+Quick manual smoke (should all behave as tabled above):
+
+```sh
+mandos client list                       # names, one per line, exit 0
+mandos client has <name>; echo $?        # 0 or 1
+mandos client get <name> cloud_folder    # value or empty, exit 0
+mandos cloud base                         # path or empty, exit 0
+mandos config get team-config             # path or empty, exit 0
+```

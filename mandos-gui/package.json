@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "stage-cli": "bash scripts/stage-cli.sh",
+    "build:app": "npm run stage-cli && npm run build",
     "preview": "vite preview",
     "tauri": "tauri"
   },

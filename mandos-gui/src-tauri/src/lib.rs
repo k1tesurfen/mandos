@@ -91,7 +91,8 @@ fn mandos_get(key: &str) -> String {
         .unwrap_or_default()
 }
 
-// A client's resolved Drive backup dir + whether it's currently reachable.
+// A client's Drive PROJECT folder + whether it's currently reachable. (mandos knows only
+// where a client lives on the Drive — what tools keep inside is their business.)
 #[derive(serde::Serialize)]
 struct CloudInfo {
     path: String,
@@ -100,9 +101,9 @@ struct CloudInfo {
 
 #[tauri::command]
 fn cloud_info(name: String) -> Result<CloudInfo, String> {
-    // `cloud path` resolves the backup dir from the client's meta/registry + the Drive
-    // root; it errors if the client is unknown. `cloud available` exits 0 only when the
-    // project folder actually exists (Drive mounted + folder present).
+    // `cloud path` resolves the project folder (<cloud_base>/<cloud_folder|domain>); it
+    // errors if the client is unknown or has neither field. `cloud available` exits 0
+    // only when that folder actually exists (Drive mounted + folder present).
     let path_out = Command::new(MANDOS_BIN)
         .args(["cloud", "path", &name])
         .env("PATH", PATH_ENV)
