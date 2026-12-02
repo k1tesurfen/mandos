@@ -1,20 +1,19 @@
-// Package config resolves Mandos's two-layer configuration:
+// Package config resolves Mandos's configuration:
 //
-//   - LOCAL  (~/.config/mandos/mandos.yml, per-user): points at the team file
-//     (team_config) and holds this machine's cloud_base (the Google Drive root).
-//   - TEAM   (a YAML file on a mounted shared Drive): holds the shared `clients:`
-//     map — the single source of truth every colleague works from.
-//
-// Team is authoritative. When a team file is configured, clients are read from and
-// written to it; the local file is only a fallback for a solo/pre-split setup. A
-// configured-but-missing team file (Drive unmounted) is a soft error on reads and a
-// hard error on writes, so a client is never silently written where the team can't
-// see it.
+//   - LOCAL settings (~/.config/mandos/mandos.yml, per-user): where the team file is
+//     (team_config — the IMPORT SOURCE), this machine's cloud_base (the Google Drive
+//     root), the user's mStudio login (mstudio_user) and the admin switch.
+//   - CLIENTS (~/.config/mandos/clients.yml, per-user): the client registry. Since 0.4.0
+//     it is LOCAL and authoritative — every colleague manages their own connections
+//     (mStudio SSH targets are per user). Reads and writes always use this file.
+//   - TEAM (a YAML file on the shared Drive): a read-only import source for
+//     `mandos client import`; only the admin `mandos team …` commands write it.
 //
 // Every path can be overridden by an env var (used by other tools and by tests):
 //
-//	MANDOS_CONFIG        local config file path
-//	MANDOS_TEAM_CONFIG   team (clients) file path
+//	MANDOS_CONFIG        local settings file path
+//	MANDOS_CLIENTS       local client registry path
+//	MANDOS_TEAM_CONFIG   team (import source) file path
 //	MANDOS_CLOUD_BASE    Google Drive projects root
 package config
 
@@ -29,8 +28,10 @@ import (
 
 // Local is the per-user config file.
 type Local struct {
-	TeamConfig string `yaml:"team_config,omitempty"`
-	CloudBase  string `yaml:"cloud_base,omitempty"`
+	TeamConfig  string `yaml:"team_config,omitempty"`
+	CloudBase   string `yaml:"cloud_base,omitempty"`
+	MstudioUser string `yaml:"mstudio_user,omitempty"` // mStudio login: the per-user SSH prefix
+	Admin       bool   `yaml:"admin,omitempty"`        // may write the team file (soft gate)
 }
 
 // LocalPath returns the per-user local config path (MANDOS_CONFIG override, else
@@ -104,38 +105,42 @@ func TeamPath() (string, error) {
 	return ExpandTilde(l.TeamConfig), nil
 }
 
-// ClientFileRead returns the file that holds the `clients:` map for READS: the team
-// file when configured and present, else the local file (fallback). A configured but
-// missing team file is an error (Drive unmounted) — callers may warn and degrade.
-func ClientFileRead() (string, error) {
-	t, err := TeamPath()
-	if err != nil {
-		return "", err
+// ClientsPath returns the local client registry (MANDOS_CLIENTS override, else
+// clients.yml next to the local settings file).
+func ClientsPath() string {
+	if p := os.Getenv("MANDOS_CLIENTS"); p != "" {
+		return ExpandTilde(p)
 	}
-	if t == "" {
-		return LocalPath(), nil
-	}
-	if _, err := os.Stat(t); err != nil {
-		return "", fmt.Errorf("team config not found at %s — is your Google Drive mounted?", t)
-	}
-	return t, nil
+	return filepath.Join(filepath.Dir(LocalPath()), "clients.yml")
 }
 
-// ClientFileWrite is like ClientFileRead but a configured-but-missing team file is
-// fatal: client changes must never be written into the local file where the team
-// can't see them.
+// ClientFileRead returns the file that holds the `clients:` map for reads. A missing
+// file reads as an empty registry.
+func ClientFileRead() (string, error) { return ClientsPath(), nil }
+
+// ClientFileWrite returns the file client changes are written to, creating its
+// directory. Writes never depend on the Drive.
 func ClientFileWrite() (string, error) {
-	t, err := TeamPath()
+	p := ClientsPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// MstudioUser returns this user's mStudio login ("" when unset).
+func MstudioUser() (string, error) {
+	l, err := LoadLocal()
 	if err != nil {
 		return "", err
 	}
-	if t == "" {
-		return LocalPath(), nil
-	}
-	if _, err := os.Stat(t); err != nil {
-		return "", fmt.Errorf("team config not found at %s — client changes must write to the shared team config (is Drive mounted?)", t)
-	}
-	return t, nil
+	return strings.TrimSpace(l.MstudioUser), nil
+}
+
+// IsAdmin reports whether the local settings allow writing the team file.
+func IsAdmin() bool {
+	l, err := LoadLocal()
+	return err == nil && l.Admin
 }
 
 // CloudBase returns the Google Drive projects root (MANDOS_CLOUD_BASE override, else
@@ -151,17 +156,33 @@ func CloudBase() (string, error) {
 	return ExpandTilde(l.CloudBase), nil
 }
 
-// Configured reports whether this machine has been set up: a local config file exists,
-// or the registry is pointed at by MANDOS_TEAM_CONFIG. (A solo setup keeping clients in
-// the local file counts — the file exists.)
+// Configured reports whether this machine has been set up: local settings or a client
+// registry exist, or a team file is pointed at by env.
 func Configured() bool {
 	if os.Getenv("MANDOS_TEAM_CONFIG") != "" {
 		return true
 	}
-	_, err := os.Stat(LocalPath())
-	return err == nil
+	for _, p := range []string{LocalPath(), ClientsPath()} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsImport reports whether a team file is configured but this machine has no local
+// client registry yet (the state right after upgrading from the shared-registry era).
+func NeedsImport() bool {
+	if t, err := TeamPath(); err != nil || t == "" {
+		return false
+	}
+	_, err := os.Stat(ClientsPath())
+	return os.IsNotExist(err)
 }
 
 // SetupHint is the one line that tells a user (or an agent) what to do on a machine
 // that isn't set up yet.
-const SetupHint = "not set up on this machine — run: mandos config init --team-config <…/01_Global/mandos/mandos.team.yml> --cloud-base <Drive projects root>"
+const SetupHint = "not set up on this machine — run: mandos config init --team-config <…/01_Global/mandos/mandos.team.yml> --cloud-base <Drive projects root>, then: mandos client import"
+
+// ImportHint is shown while a team file is configured but nothing was imported yet.
+const ImportHint = "no local clients yet — import the team's clients with: mandos client import"

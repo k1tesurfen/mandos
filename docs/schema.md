@@ -1,60 +1,87 @@
 # Config schema
 
-Mandos uses two YAML files.
+mandos uses three YAML files (since 0.4.0).
 
-## Local config (per-user, per-machine)
+| File | Where | Who writes it | What |
+|---|---|---|---|
+| local settings | `~/.config/mandos/mandos.yml` (`MANDOS_CONFIG`) | `mandos config init`, the GUI | machine settings |
+| **client registry** | `~/.config/mandos/clients.yml` (`MANDOS_CLIENTS`) | `mandos client …`, the GUI | **your** clients — authoritative |
+| team file | on Google Drive (`team_config`, `MANDOS_TEAM_CONFIG`) | admins: `mandos team …` | the shared list everyone imports from |
 
-`~/.config/mandos/mandos.yml` (override with `MANDOS_CONFIG`). Machine-specific only.
+## Local settings
 
 ```yaml
-team_config: /path/on/Drive/mandos/mandos.team.yml   # shared client registry (below)
-cloud_base:  /path/on/Drive/LIVE_WEB             # Google Drive projects root
+team_config:  /path/on/Drive/01_Global/mandos/mandos.team.yml   # import source
+cloud_base:   /path/on/Drive/LIVE_WEB                           # Drive projects root
+mstudio_user: vorname@agentur.de                                # your mStudio login
+admin: true                                                     # may change the team file
 ```
 
-- **`team_config`** — path to the shared clients file on your mounted Drive. Per-user,
-  because every Drive mount path differs. Omit to run solo (clients then live in this
-  file under a `clients:` key).
-- **`cloud_base`** — the Drive projects root: parent of every client's project folder.
-  Omit if you don't use the Drive.
+- **`team_config`** — the team file on your mounted Drive. Read by `mandos client
+  import`; written only by `mandos team …`. Per-user path (every Drive mount differs).
+  `mandos config get team-config` prints it (wpsite derives its own registry's location
+  from it, and wpsite.app's first-run screen checks it).
+- **`cloud_base`** — the parent of every client's project folder.
+- **`mstudio_user`** — your mittwald mStudio login: the per-user prefix of every mStudio
+  SSH target. Without it, import skips mStudio sites.
+- **`admin`** — unlocks `mandos team …` (and the GUI's team view). A guard against
+  accidents; the Drive's permissions are the real access control.
 
-## Team config (shared on Google Drive — the source of truth)
-
-Holds only the `clients:` map. Never put machine-specific paths here.
-
-**mandos is the keyholder — ACCESS data only.** A client entry says how to reach the
-server and where the client lives, nothing about WordPress or maintenance. Tool-specific
-settings (e.g. wpsite's hold lists, deactivate lists, login path, backup temp dir) live
-in each tool's OWN registry — for wpsite that's `…/01_Global/wpsite/wpsite.team.yml`,
-next to this file. mandos must stay usable without any WordPress context.
+## Client registry (local, authoritative)
 
 ```yaml
 clients:
-  <name>:
-    ssh: user@host            # REQUIRED — SSH target for the production server
-    port: "2222"              # optional — ONLY when the SSH port isn't 22
-    wp_root: /abs/path        # where the WordPress install lives on that server;
-                              # ABSENT = not a WordPress client (tools like wpsite skip it)
-    domain: example.com       # optional — production domain (derives the Drive folder)
-    cloud_folder: example.de  # optional — PORTABLE Drive project-folder NAME under cloud_base
-    # mandos preserves unknown keys and comments on edit, but do NOT add tool/WordPress
-    # settings here — put them in the tool's own registry.
+  <name>:                      # YOUR name for it — a DNS label, renamable (client rename)
+    id: 3f2a9c1e-…             # immutable UUID; minted on add, or the team's on import
+    origin: team               # team = linked to the team file by id; absent/local = yours
+    ssh: user@host             # REQUIRED to connect
+    port: "2222"               # optional — ONLY when the SSH port isn't 22
+    wp_root: /abs/path         # absent = not a WordPress client (wpsite skips it)
+    domain: example.com        # optional — production domain (derives the Drive folder)
+    cloud_folder: example.de   # optional — Drive project-folder NAME under cloud_base
+ignored_team_ids:              # team clients you removed — import skips them
+  - 8b1d0f3a-…
 ```
 
-`<name>` must be a DNS label: lowercase letters, digits and hyphens, not starting or
-ending with a hyphen.
+Access fields only — tool settings live in each tool's own registry, keyed by `id`.
+Unknown keys and comments are preserved on edit. Entries from before 0.4.0 get an `id`
+the first time one is needed. mStudio targets contain two `@`
+(`<login>@<app>@ssh.<cluster>.project.host`); ssh splits on the last one.
 
-### Client-file resolution
+## Team file (shared on Google Drive — import source)
 
-| team_config set? | team file present? | reads use | writes use |
-|---|---|---|---|
-| no  | —       | local file      | local file |
-| yes | yes     | team file       | team file  |
-| yes | no      | error (degrade) | error (refuse) |
+```yaml
+clients:
+  <name>:                      # the team's name (default local name on import)
+    id: 3f2a9c1e-…             # REQUIRED for import (mandos team assign-ids)
+    ssh: account@host          # agenturserver: one shared account per client …
+    mstudio: a-xxxx@ssh.cluster.project.host   # … OR mStudio: without the login
+    port: "2222"               # optional, never with mstudio
+    wp_root: /abs/path
+    domain: example.com
+    cloud_folder: example.de
+```
 
-Team is authoritative — clients are never redefined locally, so there is no merge or
-precedence logic. A configured-but-missing team file (Drive unmounted) makes reads
-error and **writes refuse**, so a client is never silently written where the team
-can't see it.
+Exactly one of `ssh` / `mstudio`. `mandos team …` refuses any write that would break
+that, and any key outside these.
+
+### Import rules (`mandos client import`)
+
+Matched by `id`, never by name.
+
+| Situation | Result |
+|---|---|
+| id not local yet, name free | created under the team's name, `origin: team` |
+| id linked locally (any local name) | fields the team SETS overwrite yours; fields it leaves out stay |
+| id in `ignored_team_ids` | skipped (`--include-ignored` brings it back) |
+| name taken by an unrelated local client | asked: link yours (`--link <id>`) or another name (`--as <id>=<name>`); no terminal → `<name>-team` |
+| linked locally, gone from the team | asked: remove here too? (`--drop <name>`); no terminal → kept |
+| mStudio entry, no `mstudio_user` | asked once on a terminal; else skipped |
+| entry without id / broken | reported, skipped |
+
+The team file is never written by import. Afterwards every imported server is probed:
+`key missing` → `mandos client setup-key --all`; `mStudio refused` → your key isn't in
+your mStudio profile.
 
 ### Project folder resolution
 

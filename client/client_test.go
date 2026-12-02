@@ -11,6 +11,7 @@ import (
 func TestMain(m *testing.M) {
 	dir, _ := os.MkdirTemp("", "mandos-client-test")
 	os.Setenv("MANDOS_CONFIG", filepath.Join(dir, "mandos.yml"))
+	os.Setenv("MANDOS_CLIENTS", filepath.Join(dir, "clients.yml"))
 	os.Unsetenv("MANDOS_TEAM_CONFIG")
 	os.Unsetenv("MANDOS_CLOUD_BASE")
 	code := m.Run()
@@ -18,8 +19,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// teamFile writes a registry file, points MANDOS_TEAM_CONFIG at it, and isolates the
-// local config. Returns the team file path.
+// teamFile writes a (local) registry file, points MANDOS_CLIENTS at it, and isolates
+// the local config. Returns the registry file path. (The name predates 0.4.0, when the
+// registry lived in the team file.)
 func teamFile(t *testing.T, content string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,7 +30,7 @@ func teamFile(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	t.Setenv("MANDOS_CONFIG", filepath.Join(dir, "local.yml"))
-	t.Setenv("MANDOS_TEAM_CONFIG", f)
+	t.Setenv("MANDOS_CLIENTS", f)
 	return f
 }
 
@@ -173,36 +175,21 @@ func TestGetMap(t *testing.T) {
 	}
 }
 
-func TestWriteRefusesWhenTeamMissing(t *testing.T) {
+// Since 0.4.0 the registry is local: a configured team file — even a missing one (Drive
+// unmounted) — never affects reads or writes.
+func TestRegistryIgnoresTheTeamFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("MANDOS_CONFIG", filepath.Join(dir, "local.yml"))
-	t.Setenv("MANDOS_TEAM_CONFIG", filepath.Join(dir, "gone.yml")) // configured but absent
-
-	if err := Set("acme", "ssh", "u@a"); err == nil {
-		t.Error("Set should refuse when the team file is missing (Drive unmounted)")
+	t.Setenv("MANDOS_CLIENTS", filepath.Join(dir, "sub", "clients.yml"))
+	t.Setenv("MANDOS_TEAM_CONFIG", filepath.Join(dir, "gone.yml"))
+	if names, err := List(); err != nil || len(names) != 0 {
+		t.Fatalf("List() on a fresh machine = %v, %v; want empty, no error", names, err)
 	}
-	if _, err := List(); err == nil {
-		t.Error("List should error when the team file is missing")
+	if err := Set("acme", "ssh", "u@a"); err != nil {
+		t.Fatalf("Set: %v", err)
 	}
-}
-
-func TestSoloFallbackToLocalFile(t *testing.T) {
-	// No team configured → clients live in (and are read from) the local file.
-	dir := t.TempDir()
-	local := filepath.Join(dir, "local.yml")
-	os.WriteFile(local, []byte("clients:\n  soloco:\n    ssh: u@solo\n    wp_root: /v\n"), 0o644)
-	t.Setenv("MANDOS_CONFIG", local)
-	t.Setenv("MANDOS_TEAM_CONFIG", "")
-
-	names, err := List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(names) != 1 || names[0] != "soloco" {
-		t.Errorf("List() = %v, want [soloco]", names)
-	}
-	if v, _ := GetField("soloco", "ssh"); v != "u@solo" {
-		t.Errorf("solo GetField(ssh) = %q", v)
+	if v, _ := GetField("acme", "ssh"); v != "u@a" {
+		t.Errorf("ssh = %q", v)
 	}
 }
 
@@ -269,5 +256,17 @@ func TestAllKeepsOrderAndFields(t *testing.T) {
 	}
 	if len(all) != 2 || all[0].Name != "zed" || all[0].Port != "2222" || all[1].WPRoot != "/a" {
 		t.Errorf("All() = %+v", all)
+	}
+}
+
+// `clients:` with nothing under it (null) must take new entries.
+func TestSetOnNullClients(t *testing.T) {
+	f := teamFile(t, "# c\nclients:\n")
+	if err := Set("acme", "ssh", "u@a"); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := GetField("acme", "ssh"); v != "u@a" {
+		b, _ := os.ReadFile(f)
+		t.Errorf("ssh = %q, file:\n%s", v, b)
 	}
 }

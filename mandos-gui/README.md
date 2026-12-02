@@ -9,17 +9,27 @@ and streams its output. No logic lives in the GUI — install/build `mandos` fir
 
 ## What it does
 
-- **KUNDEN** — lists clients (`mandos client list`). Selecting one shows its fields
-  (SSH target, WP root, cloud folder, Live-Domain, …) in an editable form. **Speichern**
-  applies only the changed fields via `mandos client set` / `unset`.
-- Per-client actions: **SSH-Schlüssel installieren** (`client setup-key`), **SSH testen**
-  (`ssh … -- uname -a`), **Cloud prüfen** (`cloud path` + `cloud available` — the client's Drive project folder), and
-  **Entfernen** (`client remove`, with a type-the-name confirmation).
-- **Neuer Kunde** — a form that runs `mandos client add …` (with an optional
-  “SSH-Schlüssel jetzt installieren” checkbox → `--no-key` when off).
-- **Konfiguration** — shows the resolved local/team/cloud paths (with a reachability
-  badge) and runs `mandos config init` to point this machine at the shared registry +
-  Drive root.
+- **KUNDEN** — your clients (`mandos client list --json`), each marked **Team** (linked
+  to the team file by id) or **Lokal**; a red dot when the team's values differ (they
+  come in with the next import). Selecting one shows its id and fields in an editable
+  form; **Speichern** applies only the changed fields via `mandos client set` / `unset`.
+  An empty WordPress path means "not a WordPress site".
+- Per-client actions: **SSH-Schlüssel installieren** (`client setup-key`; disabled for
+  mStudio sites — their key lives in the mStudio profile), **SSH testen**, **Cloud prüfen**,
+  **Umbenennen** (`client rename`, the id stays) and **Entfernen** (`client remove`,
+  typed confirmation).
+- **Vom Team importieren** — shows the plan (`client import --dry-run --json`), asks
+  about name clashes and sites the team dropped, then imports with those answers
+  (`--link` / `--as` / `--drop`) and shows the connection test. **Schlüssel überall
+  installieren** runs `client setup-key --all` (one password dialog per server account).
+- **Neuer Kunde** — `mandos client add …` (WordPress or not; optional key install).
+- **Team-Datei** (only with `admin: true`) — the team file: assign ids, add (agenturserver
+  or mStudio), edit, rename, remove entries, publish one of your clients
+  (`mandos team …`).
+- **Konfiguration** — your registry, the team file (import source, with a reachability
+  badge), the Drive root, your mStudio login and the admin switch (`mandos config init`).
+- **Updates** — a banner offers new releases and installs them in place (Tauri updater;
+  the bundled CLI updates with the app).
 
 > **Password prompts work from the GUI.** When a key install (or first-time key
 > generation) needs a server password/passphrase, mandos routes the prompt through a
@@ -32,6 +42,11 @@ and streams its output. No logic lives in the GUI — install/build `mandos` fir
 npm install
 npm run tauri dev
 ```
+
+## Release
+
+`../scripts/release.sh` builds, signs the update and uploads a GitHub release (see the
+main README). Install for colleagues: the one-liner in the main README.
 
 ## Build the distributable
 

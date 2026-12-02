@@ -35,7 +35,7 @@ func TestParseSetupKeyArgs(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			name, identity, err := parseSetupKeyArgs(c.args)
+			name, identity, _, err := parseSetupKeyArgs(c.args)
 			if err != nil {
 				t.Fatalf("parseSetupKeyArgs(%q) returned %v", c.args, err)
 			}
@@ -54,9 +54,28 @@ func TestParseSetupKeyArgsErrors(t *testing.T) {
 		{"one", "two"},                      // two clients at once
 		{"ksk", "--identity", "/k", "eabb"}, // ditto, around a flag
 		{"ksk", "--nosuchflag"},             // unknown flag
+		{"ksk", "--all"},                    // --all takes no name
 	} {
-		if name, identity, err := parseSetupKeyArgs(args); err == nil {
+		if name, identity, _, err := parseSetupKeyArgs(args); err == nil {
 			t.Errorf("parseSetupKeyArgs(%q) = (%q, %q), want an error", args, name, identity)
+		}
+	}
+}
+
+func TestParseSetupKeyArgsAll(t *testing.T) {
+	name, identity, all, err := parseSetupKeyArgs([]string{"--all", "--identity", "/k"})
+	if err != nil || !all || name != "" || identity != "/k" {
+		t.Errorf("--all --identity /k = (%q, %q, %v, %v)", name, identity, all, err)
+	}
+}
+
+func TestNewerVersion(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"0.4.1", "0.4.0", true}, {"0.10.0", "0.9.9", true}, {"0.4.0", "0.4.0", false}, {"0.3.9", "0.4.0", false}, {"1.0", "0.99.99", true}} {
+		if got := newerVersion(c.a, c.b); got != c.want {
+			t.Errorf("newerVersion(%q, %q) = %v", c.a, c.b, got)
 		}
 	}
 }

@@ -29,12 +29,12 @@ Downstream tools (wpsite CLI + wpsite.app) do not import mandos code — the CLI
 behavior *is* the integration API. Breaking it silently breaks them. Specifically:
 
 - Do **not** rename, remove, or change the exit-code/stdout semantics of the commands
-  listed in the contract (`client list/has/get/set/unset/remove/setup-key`, `cloud base`,
-  `config get`, `config init`).
+  listed in the contract (`client list [--ids]/has/get/set/unset/remove/setup-key/name`,
+  `team list --ids`, `cloud base`, `config get`, `config init`).
 - Do **not** change "empty output + exit 0" to "error + exit 1" (or vice versa) for the
   optional-value lookups (`client get <name> <key>`, `cloud base`, `config get team-config`).
 - Do **not** rename or start rejecting the client field keys the contract pins
-  (`ssh`, `wp_root`, `cloud_folder`, `domain`).
+  (`ssh`, `port`, `wp_root`, `cloud_folder`, `domain`, `id`). `id` is immutable.
 - **mandos is the keyholder — access data only.** Never add WordPress/maintenance
   fields (login path, temp dirs, hold/deactivate lists, …) to the registry, the GUI or
   `client add`; they live in wpsite's own registry (`…/01_Global/wpsite/wpsite.team.yml`).
@@ -48,6 +48,28 @@ command or optional flag.
 If a guaranteed behavior genuinely must change, that is a breaking change: update
 `docs/CLI-CONTRACT.md`, and update every consumer in the same change set (grep the
 wpsite repo for `MANDOS_BIN` and `/usr/local/bin/mandos`).
+
+## Local registry, ids, the team file (0.4.0 — see `docs/PLAN-local-registry.md`)
+
+Every colleague's clients live in their OWN `~/.config/mandos/clients.yml` (package
+`client`; `config.ClientsPath`). The team file on Drive (`team_config`) is only the source
+of `client import` (package `team`: `Load` + the pure `Plan`), and only `mandos team …`
+writes it — through `team.edit`, which re-stats before writing and replaces the file
+atomically (Drive has no locking). Matching is by `id` (UUID, immutable, minted by
+`fillIDs`), never by name: names are local and renamable. Import must never write the
+team file, never resurrect a tombstoned id (`ignored_team_ids`), and never prompt without
+a terminal — the GUI passes its decisions as `--link/--as/--drop`. mStudio targets are
+`<mstudio_user>@<team's mstudio part>` (two `@`; `remote.IsMstudio`); their keys live in
+the user's mStudio profile, so `setup-key` refuses them. wpsite ≥ 0.2.0 keys its registry
+and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
+
+## Releases (`scripts/release.sh`, `scripts/install.sh`)
+
+Built locally on Apple Silicon, ad-hoc signed (no Apple Developer ID), uploaded with `gh`.
+The four version strings (`cmd/mandos/main.go`, `mandos-gui/src-tauri/tauri.conf.json`,
+`Cargo.toml`, `package.json`) must match — release.sh refuses otherwise. Updates go
+through the Tauri updater (`latest.json`, key `~/.tauri/mandos.key`); the CLI is inside
+the app, so `/usr/local/bin/mandos` (a symlink into the bundle) updates with it.
 
 ## Agent-facing commands (`mandos help agents`)
 

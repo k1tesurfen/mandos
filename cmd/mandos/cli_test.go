@@ -35,17 +35,17 @@ type result struct {
 	code           int
 }
 
-// world is a throwaway config: a team registry with one client, a local config, and a
+// world is a throwaway config: a local registry with one client, a team file path (import source), a local config, and a
 // cloud_base (empty unless set).
 type world struct {
-	dir, team, cloud string
+	dir, reg, team, cloud string
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	d := t.TempDir()
-	w := &world{dir: d, team: filepath.Join(d, "team.yml")}
-	if err := os.WriteFile(w.team, []byte("# team comment\nclients:\n  acme:\n    ssh: u@acme.example\n    wp_root: /var/www/acme\n    cloud_folder: acme.de\n"), 0o644); err != nil {
+	w := &world{dir: d, reg: filepath.Join(d, "clients.yml"), team: filepath.Join(d, "team.yml")}
+	if err := os.WriteFile(w.reg, []byte("# team comment\nclients:\n  acme:\n    ssh: u@acme.example\n    wp_root: /var/www/acme\n    cloud_folder: acme.de\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -61,8 +61,9 @@ func (w *world) runEnv(t *testing.T, env []string, args ...string) result {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"--"}, args...)...)
 	cmd.Env = append(os.Environ(),
-		"MANDOS_CLI_TEST=1",
+		"MANDOS_CLI_TEST=1", "MANDOS_NO_UPDATE_CHECK=1",
 		"MANDOS_CONFIG="+filepath.Join(w.dir, "mandos.yml"),
+		"MANDOS_CLIENTS="+w.reg,
 		"MANDOS_TEAM_CONFIG="+w.team,
 		"MANDOS_CLOUD_BASE="+w.cloud,
 	)
@@ -92,8 +93,10 @@ func TestHelpEverywhere(t *testing.T) {
 		{"client", "list", "--help"}, {"client", "get", "--help"}, {"client", "set", "--help"},
 		{"client", "unset", "--help"}, {"client", "add", "--help"}, {"client", "add", "acme2", "--help"},
 		{"client", "remove", "--help"}, {"client", "rm", "--help"},
-		{"client", "setup-key", "--help"}, {"client", "setup-key", "acme", "--help"},
+		{"client", "setup-key", "--help"}, {"client", "setup-key", "acme", "--help"}, {"client", "setup-key", "--all", "--help"},
 		{"client", "has", "--help"}, {"client", "find", "--help"},
+		{"client", "name", "--help"}, {"client", "rename", "--help"}, {"client", "import", "--help"}, {"help", "client", "import"},
+		{"team", "--help"}, {"team", "list", "--help"}, {"team", "assign-ids", "-h"}, {"team", "add", "--help"}, {"team", "set", "--help"}, {"team", "unset", "--help"}, {"team", "rename", "--help"}, {"team", "remove", "--help"}, {"team", "rm", "--help"},
 		{"ssh", "--help"}, {"wp", "--help"}, {"wp", "-h"}, {"help", "wp"}, {"help", "agents"},
 		{"mux", "--help"}, {"mux", "status", "--help"}, {"mux", "close", "-h"},
 		{"cloud", "--help"}, {"cloud", "base", "--help"}, {"cloud", "path", "--help"}, {"cloud", "available", "-h"},
@@ -166,7 +169,7 @@ func TestContractWritesKeepComments(t *testing.T) {
 	w := newWorld(t)
 	w.run(t, "client", "set", "acme", "domain", "acme.com")
 	w.run(t, "client", "unset", "acme", "domain")
-	b, _ := os.ReadFile(w.team)
+	b, _ := os.ReadFile(w.reg)
 	if !strings.Contains(string(b), "# team comment") {
 		t.Errorf("comment lost:\n%s", b)
 	}
@@ -393,7 +396,7 @@ func TestMuxCommands(t *testing.T) {
 // "is it configured?" probes whose empty answer is the contract.
 func TestSetupHintWhenUnconfigured(t *testing.T) {
 	w := newWorld(t)
-	env := []string{"MANDOS_TEAM_CONFIG=", "MANDOS_CONFIG=" + filepath.Join(w.dir, "absent.yml")}
+	env := []string{"MANDOS_TEAM_CONFIG=", "MANDOS_CLIENTS=" + filepath.Join(w.dir, "absent-clients.yml"), "MANDOS_CONFIG=" + filepath.Join(w.dir, "absent.yml")}
 	r := w.runEnv(t, env, "client", "get", "acme", "ssh")
 	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "run: mandos config init --team-config") {
 		t.Errorf("unconfigured client get: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
@@ -407,6 +410,107 @@ func TestSetupHintWhenUnconfigured(t *testing.T) {
 	// Configured → no hint.
 	if r := w.run(t, "client", "list"); r.stderr != "" {
 		t.Errorf("configured machine got stderr %q", r.stderr)
+	}
+}
+
+// --- ids (0.4.0) -------------------------------------------------------------------------
+
+// Every client gets an immutable UUID: minted for entries from before 0.4.0, minted on
+// add, kept across renames, and resolvable back to the local name.
+func TestClientIDs(t *testing.T) {
+	w := newWorld(t)
+	id := strings.TrimSpace(w.run(t, "client", "get", "acme", "id").stdout)
+	if len(id) != 36 {
+		t.Fatalf("legacy client got id %q, want a minted UUID", id)
+	}
+	if again := strings.TrimSpace(w.run(t, "client", "get", "acme", "id").stdout); again != id {
+		t.Errorf("id changed between reads: %q → %q", id, again)
+	}
+	b, _ := os.ReadFile(w.reg)
+	if !strings.Contains(string(b), "# team comment") {
+		t.Error("minting ids dropped the comment")
+	}
+	if r := w.run(t, "client", "set", "acme", "id", "x"); r.code == 0 {
+		t.Error("client set … id must be refused")
+	}
+	if r := w.run(t, "client", "unset", "acme", "id"); r.code == 0 {
+		t.Error("client unset … id must be refused")
+	}
+	if r := w.run(t, "client", "add", "beta", "--ssh", "u@beta", "--no-wordpress", "--no-key"); r.code != 0 {
+		t.Fatalf("add: %s", r.stderr)
+	}
+	bid := strings.TrimSpace(w.run(t, "client", "get", "beta", "id").stdout)
+	if len(bid) != 36 || bid == id {
+		t.Errorf("added client id %q", bid)
+	}
+	r := w.run(t, "client", "list", "--ids")
+	want := id + "\tacme\n" + bid + "\tbeta\n"
+	if r.code != 0 || r.stdout != want {
+		t.Errorf("list --ids = %q, want %q", r.stdout, want)
+	}
+	if r := w.run(t, "client", "rename", "acme", "acme-shop"); r.code != 0 {
+		t.Fatalf("rename: %s", r.stderr)
+	}
+	if r := w.run(t, "client", "name", id); strings.TrimSpace(r.stdout) != "acme-shop" || r.code != 0 {
+		t.Errorf("name <id> after rename = %q (exit %d)", r.stdout, r.code)
+	}
+	if v := strings.TrimSpace(w.run(t, "client", "get", "acme-shop", "wp_root").stdout); v != "/var/www/acme" {
+		t.Errorf("rename lost a field: wp_root = %q", v)
+	}
+	if r := w.run(t, "client", "name", "00000000-0000-4000-8000-000000000000"); r.code != 1 || r.stdout != "" {
+		t.Errorf("unknown id: exit %d stdout %q", r.code, r.stdout)
+	}
+	for _, args := range [][]string{{"client", "rename", "acme-shop", "beta"}, {"client", "rename", "acme-shop", "Bad_Name"}, {"client", "rename", "nope", "x"}} {
+		if r := w.run(t, args...); r.code == 0 {
+			t.Errorf("mandos %s should fail", strings.Join(args, " "))
+		}
+	}
+}
+
+// Removing a team-linked client leaves a tombstone; a local one doesn't.
+func TestRemoveTeamClientLeavesTombstone(t *testing.T) {
+	w := newWorld(t)
+	w.run(t, "client", "set", "acme", "origin", "team")
+	id := strings.TrimSpace(w.run(t, "client", "get", "acme", "id").stdout)
+	r := w.run(t, "client", "remove", "acme")
+	if r.code != 0 || !strings.Contains(r.stderr, "--include-ignored") {
+		t.Fatalf("remove: exit %d stderr %q", r.code, r.stderr)
+	}
+	b, _ := os.ReadFile(w.reg)
+	if !strings.Contains(string(b), "ignored_team_ids:\n  - "+id) {
+		t.Errorf("no tombstone for %s in:\n%s", id, b)
+	}
+	if r := w.run(t, "client", "set", "acme", "origin", "elsewhere"); r.code == 0 {
+		t.Error("origin takes only team|local")
+	}
+}
+
+// A machine with a team file but no local registry yet hints at the import (stderr only).
+func TestImportHintBeforeFirstImport(t *testing.T) {
+	w := newWorld(t)
+	os.Remove(w.reg)
+	r := w.run(t, "client", "list")
+	if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, "mandos client import") {
+		t.Errorf("client list before import: exit %d stdout %q stderr %q", r.code, r.stdout, r.stderr)
+	}
+}
+
+func TestConfigInitMstudioAndAdmin(t *testing.T) {
+	w := newWorld(t)
+	if r := w.run(t, "config", "init", "--mstudio-user", "me@agentur.de", "--admin", "yes"); r.code != 0 {
+		t.Fatalf("config init: %s", r.stderr)
+	}
+	if r := w.run(t, "config", "get", "mstudio-user"); strings.TrimSpace(r.stdout) != "me@agentur.de" {
+		t.Errorf("mstudio-user = %q", r.stdout)
+	}
+	if r := w.run(t, "config", "get", "clients"); strings.TrimSpace(r.stdout) != w.reg {
+		t.Errorf("config get clients = %q", r.stdout)
+	}
+	if r := w.run(t, "config", "get", "admin"); strings.TrimSpace(r.stdout) != "yes" {
+		t.Errorf("config get admin = %q", r.stdout)
+	}
+	if r := w.run(t, "config", "init", "--admin", "maybe"); r.code == 0 {
+		t.Error("--admin maybe should be refused")
 	}
 }
 

@@ -25,7 +25,7 @@ import (
 	"mandos/remote"
 )
 
-const version = "0.3.0"
+const version = "0.4.0"
 
 func main() {
 	args := os.Args[1:]
@@ -52,6 +52,8 @@ func main() {
 		cmdWP(args[1:])
 	case "mux":
 		cmdMux(args[1:])
+	case "team":
+		cmdTeam(args[1:])
 	case "cloud":
 		cmdCloud(args[1:])
 	case "config":
@@ -60,6 +62,7 @@ func main() {
 		cmdAskpass(args[1:])
 	case "version", "-v", "--version":
 		fmt.Println("mandos", version)
+		updateHint()
 	default:
 		die("unknown command %q (try: mandos help)", args[0])
 	}
@@ -71,7 +74,7 @@ func main() {
 
 func cmdClient(args []string) {
 	if len(args) == 0 {
-		die("usage: mandos client <list|find|get|set|unset|add|remove|setup-key|has> … (try: mandos client --help)")
+		die("usage: mandos client <list|find|get|set|unset|add|edit|rename|remove|setup-key|has|name|import> … (try: mandos client --help)")
 	}
 	helpIfFirst(args, "client")
 	if len(args) > 1 && args[0] != "rm" {
@@ -79,7 +82,9 @@ func cmdClient(args []string) {
 	} else if len(args) > 1 {
 		helpIfFirst(args[1:], "client remove")
 	}
-	setupHint()
+	if args[0] != "import" {
+		setupHint()
+	}
 	switch args[0] {
 	case "list":
 		clientList(args[1:])
@@ -101,14 +106,34 @@ func cmdClient(args []string) {
 		clientSetupKey(args[1:])
 	case "has":
 		clientHas(args[1:])
+	case "name":
+		clientName(args[1:])
+	case "rename":
+		clientRename(args[1:])
+	case "import":
+		clientImport(args[1:])
 	default:
 		die("unknown client subcommand %q (try: mandos client --help)", args[0])
 	}
 }
 
 func clientList(args []string) {
-	_, asJSON := popBool(args, "--json")
+	args, asJSON := popBool(args, "--json")
+	_, withIDs := popBool(args, "--ids")
+	if withIDs && !asJSON {
+		pairs, err := client.ListIDs()
+		if err != nil {
+			die("%v", err)
+		}
+		for _, p := range pairs {
+			fmt.Printf("%s\t%s\n", p.ID, p.Name)
+		}
+		return
+	}
 	if asJSON {
+		if withIDs {
+			must(client.EnsureIDs())
+		}
 		all, err := client.All()
 		if err != nil {
 			die("%v", err)
@@ -129,6 +154,8 @@ func clientList(args []string) {
 // (--json shape is not part of the CLI contract.)
 type clientSummary struct {
 	Name        string `json:"name"`
+	ID          string `json:"id,omitempty"`
+	Origin      string `json:"origin,omitempty"`
 	SSH         string `json:"ssh,omitempty"`
 	Port        string `json:"port,omitempty"`
 	WPRoot      string `json:"wp_root,omitempty"`
@@ -139,7 +166,7 @@ type clientSummary struct {
 func summaries(cs []client.Client) []clientSummary {
 	out := make([]clientSummary, 0, len(cs))
 	for _, c := range cs {
-		out = append(out, clientSummary{c.Name, c.SSH, c.Port, c.WPRoot, c.Domain, c.CloudFolder})
+		out = append(out, clientSummary{c.Name, c.ID, c.Origin, c.SSH, c.Port, c.WPRoot, c.Domain, c.CloudFolder})
 	}
 	return out
 }
@@ -207,6 +234,43 @@ func clientSet(args []string) {
 	if err := client.Set(args[0], args[1], args[2]); err != nil {
 		die("%v", err)
 	}
+	noteTeamLinked(args[0], args[1])
+}
+
+// noteTeamLinked tells (on stderr) that an access field of a team-linked client is
+// overwritten by the next import if the team file sets it.
+func noteTeamLinked(name, key string) {
+	if !client.IsTeamField(key) {
+		return
+	}
+	if o, _ := client.GetField(name, "origin"); o == client.OriginTeam {
+		fmt.Fprintf(os.Stderr, "mandos: note: %s is linked to the team registry — if the team sets %s, the next mandos client import overwrites it\n", name, key)
+	}
+}
+
+// clientName prints the local name of the client with this id; exit 1 if none.
+func clientName(args []string) {
+	if len(args) != 1 {
+		die("usage: mandos client name <id>")
+	}
+	n, err := client.NameOf(strings.ToLower(args[0]))
+	if err != nil {
+		die("%v", err)
+	}
+	if n == "" {
+		die("no client with id %s", args[0])
+	}
+	fmt.Println(n)
+}
+
+func clientRename(args []string) {
+	if len(args) != 2 {
+		die("usage: mandos client rename <name> <new-name>")
+	}
+	if err := client.Rename(args[0], args[1]); err != nil {
+		die("%v", err)
+	}
+	fmt.Printf("Renamed client %q to %q (same id).\n", args[0], args[1])
 }
 
 func clientUnset(args []string) {
@@ -216,6 +280,7 @@ func clientUnset(args []string) {
 	if err := client.Unset(args[0], args[1]); err != nil {
 		die("%v", err)
 	}
+	noteTeamLinked(args[0], args[1])
 }
 
 func clientAdd(args []string) {
@@ -312,28 +377,33 @@ func clientRemove(args []string) {
 	if len(args) != 1 {
 		die("usage: mandos client remove <name>")
 	}
+	origin, _ := client.GetField(args[0], "origin")
 	if err := client.Remove(args[0]); err != nil {
 		die("%v", err)
 	}
 	fmt.Printf("Removed client %q.\n", args[0])
+	if origin == client.OriginTeam {
+		fmt.Fprintln(os.Stderr, "mandos: it came from the team registry — mandos client import won't bring it back (unless: mandos client import --include-ignored)")
+	}
 }
 
-// parseSetupKeyArgs pulls the client name and the optional --identity out of
+// parseSetupKeyArgs pulls the client name, the optional --identity and --all out of
 // `client setup-key` arguments, accepting the name either before or after the flags.
 //
 // Go's flag package stops parsing at the first non-flag argument, so the documented
 // order (`setup-key <name> --identity <key>`, which is also how wpsite's
 // _client_setup_ssh_key calls us) would otherwise leave --identity unparsed and land
 // in the usage error. Parse in a loop instead, collecting positionals as we go.
-func parseSetupKeyArgs(args []string) (name, identity string, err error) {
+func parseSetupKeyArgs(args []string) (name, identity string, all bool, err error) {
 	fs := flag.NewFlagSet("client setup-key", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	id := fs.String("identity", "", "SSH private key to install")
+	allFlag := fs.Bool("all", false, "every client whose server doesn't know the key yet")
 	var pos []string
 	rest := args
 	for {
 		if err := fs.Parse(rest); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		rest = fs.Args()
 		if len(rest) == 0 {
@@ -342,14 +412,17 @@ func parseSetupKeyArgs(args []string) (name, identity string, err error) {
 		pos = append(pos, rest[0])
 		rest = rest[1:]
 	}
-	if len(pos) != 1 {
-		return "", "", fmt.Errorf("usage: mandos client setup-key <name> [--identity <key>]")
+	if *allFlag && len(pos) == 0 {
+		return "", *id, true, nil
 	}
-	return pos[0], *id, nil
+	if len(pos) != 1 || *allFlag {
+		return "", "", false, fmt.Errorf("usage: mandos client setup-key <name> [--identity <key>]  |  mandos client setup-key --all [--identity <key>]")
+	}
+	return pos[0], *id, false, nil
 }
 
 func clientSetupKey(args []string) {
-	name, identity, err := parseSetupKeyArgs(args)
+	name, identity, all, err := parseSetupKeyArgs(args)
 	if errors.Is(err, flag.ErrHelp) {
 		fmt.Print(helpTexts["client setup-key"])
 		return
@@ -357,12 +430,19 @@ func clientSetupKey(args []string) {
 	if err != nil {
 		die("%v", err)
 	}
+	if all {
+		setupKeyAll(identity)
+		return
+	}
 	target, err := client.GetField(name, "ssh")
 	if err != nil {
 		die("%v", err)
 	}
 	if target == "" {
 		die("client %q has no ssh target", name)
+	}
+	if remote.IsMstudio(target) {
+		die("%s is an mStudio site — your key belongs in your mStudio profile (onboarding), mandos can't install it there", name)
 	}
 	port, _ := client.GetField(name, "port")
 	if err := remote.SetupKey(target, port, identity); err != nil {
@@ -650,9 +730,23 @@ func cmdConfig(args []string) {
 // tools). Empty output + exit 0 when the value is unset.
 func configGet(args []string) {
 	if len(args) != 1 {
-		die("usage: mandos config get <team-config|cloud-base|local>")
+		die("usage: mandos config get <team-config|cloud-base|local|clients|mstudio-user|admin>")
 	}
 	switch args[0] {
+	case "admin":
+		if config.IsAdmin() {
+			fmt.Println("yes")
+		} else {
+			fmt.Println()
+		}
+	case "clients":
+		fmt.Println(config.ClientsPath())
+	case "mstudio-user":
+		u, err := config.MstudioUser()
+		if err != nil {
+			die("%v", err)
+		}
+		fmt.Println(u)
 	case "team-config":
 		t, err := config.TeamPath()
 		if err != nil {
@@ -668,18 +762,24 @@ func configGet(args []string) {
 	case "local":
 		fmt.Println(config.LocalPath())
 	default:
-		die("unknown config key %q (want: team-config|cloud-base|local)", args[0])
+		die("unknown config key %q (want: team-config|cloud-base|local|clients|mstudio-user|admin)", args[0])
 	}
 }
 
 func configPath() {
 	fmt.Printf("local:      %s\n", config.LocalPath())
+	clients := config.ClientsPath()
+	if _, err := os.Stat(clients); err != nil {
+		fmt.Printf("clients:    %s  [not created yet]\n", clients)
+	} else {
+		fmt.Printf("clients:    %s\n", clients)
+	}
 	team, err := config.TeamPath()
 	if err != nil {
 		die("%v", err)
 	}
 	if team == "" {
-		fmt.Println("team:       (none — clients live in the local file)")
+		fmt.Println("team:       (none — nothing to import from)")
 	} else {
 		status := "ok"
 		if _, err := os.Stat(team); err != nil {
@@ -693,6 +793,14 @@ func configPath() {
 	} else {
 		fmt.Printf("cloud_base: %s\n", base)
 	}
+	if u, _ := config.MstudioUser(); u == "" {
+		fmt.Println("mStudio:    (no mstudio_user — mStudio sites can't be imported)")
+	} else {
+		fmt.Printf("mStudio:    %s\n", u)
+	}
+	if config.IsAdmin() {
+		fmt.Println("admin:      yes (may write the team registry)")
+	}
 }
 
 func configInit(args []string) {
@@ -700,6 +808,8 @@ func configInit(args []string) {
 	fs.SetOutput(io.Discard)
 	team := fs.String("team-config", "", "path to the shared clients YAML on Drive")
 	cloudBase := fs.String("cloud-base", "", "Google Drive projects root")
+	mstudio := fs.String("mstudio-user", "", "your mStudio login (the per-user SSH prefix)")
+	admin := fs.String("admin", "", "yes|no: may this machine write the team registry")
 	parseFlags(fs, args, "config init")
 
 	l, err := config.LoadLocal()
@@ -711,6 +821,18 @@ func configInit(args []string) {
 	}
 	if *cloudBase != "" {
 		l.CloudBase = *cloudBase
+	}
+	if *mstudio != "" {
+		l.MstudioUser = strings.TrimSpace(*mstudio)
+	}
+	switch strings.ToLower(*admin) {
+	case "":
+	case "yes", "true", "1", "on":
+		l.Admin = true
+	case "no", "false", "0", "off":
+		l.Admin = false
+	default:
+		die("--admin takes yes or no, got %q", *admin)
 	}
 	if err := config.WriteLocal(l); err != nil {
 		die("%v", err)
@@ -799,8 +921,11 @@ func must(err error) {
 // setupHint prints one line on stderr when this machine was never set up (no local
 // config, no MANDOS_TEAM_CONFIG) — so "client not found" & co. come with what to do.
 func setupHint() {
-	if !config.Configured() {
+	switch {
+	case !config.Configured():
 		fmt.Fprintln(os.Stderr, "mandos: "+config.SetupHint)
+	case config.NeedsImport():
+		fmt.Fprintln(os.Stderr, "mandos: "+config.ImportHint)
 	}
 }
 
@@ -844,7 +969,7 @@ func parseFlags(fs *flag.FlagSet, args []string, key string) {
 var helpTexts = map[string]string{
 	"client": `Usage: mandos client <subcommand> …
 
-  list [--json]                          client names, one per line
+  list [--json] [--ids]                  client names, one per line (--ids: "id<TAB>name")
   find <text> [--json]                   clients matching a name, domain or ssh target
   get <name> [<key>] [--json]            all fields, or one value (empty if unset)
   set <name> <key> <value>               set one field (comment-preserving)
@@ -852,17 +977,57 @@ var helpTexts = map[string]string{
   add [<name>]                           add a client — on a terminal a wizard asks for
                                          everything (see: mandos client add --help)
   edit <name>                            change a client, guided (Enter keeps a value)
+  rename <name> <new-name>               change the local name (the id stays)
   remove <name>                          delete a client entry (alias: rm)
   setup-key <name> [--identity <key>]    (re)install your SSH key on the client's server
+  setup-key --all                        … on every server that doesn't know it yet
   has <name>                             exit 0 if the client exists, else 1
+  name <id>                              the local name of the client with this id
+  import [--dry-run] [--json] …          bring the team's clients into your registry
 
 mandos holds ACCESS only: ssh, port (only if not 22), wp_root (absent = not a
 WordPress site), cloud_folder, domain. Tool settings belong in the tools' own registries.
+The registry is local (mandos config get clients). Every client has an immutable id
+(UUID); names are yours to change. origin: team marks a client linked to the team file.
 `,
-	"client list": `Usage: mandos client list [--json]
+	"client list": `Usage: mandos client list [--json] [--ids]
 
-Prints every client name, one per line, in registry order. --json: a list of objects
-with the access fields (name, ssh, port, wp_root, domain, cloud_folder).
+Prints every client name, one per line, in registry order. --ids: "id<TAB>name" per
+line (tools key their own data by the id, which survives renames). --json: a list of
+objects with the access fields (name, id, origin, ssh, port, wp_root, domain, cloud_folder).
+`,
+	"client name": `Usage: mandos client name <id>
+
+Prints the local name of the client with this id; exits 1 when no client has it.
+`,
+	"client import": `Usage: mandos client import [--dry-run] [--json] [--include-ignored] [--no-probe]
+                          [--link <id>] [--as <id>=<name>] [--drop <name>]
+
+Brings the clients of the team file (mandos config get team-config) into your local
+registry. Run it any time — it matches by id, so clients you renamed stay linked:
+
+  new in the team        → added under the team's name (origin: team)
+  linked, team changed   → the fields the team sets are updated (yours stay otherwise)
+  you removed it before  → skipped (--include-ignored brings it back)
+  no longer in the team  → asked: remove it here? (default: keep)
+  name taken locally     → asked: same site (link it) or import under another name
+  mStudio site           → ssh is <your mStudio login>@<the team's mstudio part>;
+                           asks for your login once (mandos config init --mstudio-user)
+
+Afterwards every imported server is tested (unless --no-probe): servers that don't know
+your key yet → mandos client setup-key --all.
+
+Without a terminal nothing is asked: clashes are imported as <name>-team, dropped
+clients are kept. The GUI decides instead with:
+  --link <id>          link the same-named local client to that team entry
+  --as <id>=<name>     import that team entry under <name>
+  --drop <name>        remove that client the team no longer has
+--dry-run shows the plan without writing; --json prints it (or the result) as JSON.
+`,
+	"client rename": `Usage: mandos client rename <name> <new-name>
+
+Changes a client's local name. Its id, fields and comments stay — tools that key their
+data by the id keep working, and a team-linked client stays linked.
 `,
 	"client find": `Usage: mandos client find <text> [--json]
 
@@ -879,7 +1044,9 @@ an unknown client exits 1.
 `,
 	"client set": `Usage: mandos client set <name> <key> <value>
 
-Sets one field, creating the client if needed. Comments in the registry survive.
+Sets one field, creating the client (with a new id) if needed. Comments in the registry
+survive. The id can't be set. On a team-linked client, an access field the team file
+sets is overwritten again by the next mandos client import.
 `,
 	"client unset": `Usage: mandos client unset <name> <key>
 
@@ -917,12 +1084,20 @@ Needs a terminal; without one use mandos client set|unset.
 	"client remove": `Usage: mandos client remove <name>      (alias: rm)
 
 Deletes the client's entry. Access only — tools' own data about the client stays.
+A client imported from the team registry is remembered as removed, so mandos client
+import doesn't bring it back (unless --include-ignored).
 `,
 	"client setup-key": `Usage: mandos client setup-key <name> [--identity <key>]
+       mandos client setup-key --all [--identity <key>]
 
 (Re)installs your personal SSH key on the client's server: probes key auth first,
 then ssh-copy-id, then a manual authorized_keys append. Creates a local key if you
 have none. Password prompts go to the terminal, or a native dialog without one.
+
+--all: tests every client's server at once and installs the key only where it's
+missing — one password per server account, asked one after another, with the client
+named before each prompt. mStudio sites are never touched: their keys live in your
+mStudio profile. Exits 1 if any server still refuses your key afterwards.
 `,
 	"client has": `Usage: mandos client has <name>
 
@@ -1004,6 +1179,66 @@ Snippet for ~/.claude/CLAUDE.md (everything else lives here, in the installed ma
   Access to client servers only via mandos — run "mandos help agents" before the first use.
   Never guess SSH addresses; never run mandos client add/edit/setup-key yourself.
 `,
+	"team": `Usage: mandos team <subcommand>
+
+The team file (mandos config get team-config) is the shared list colleagues import
+from (mandos client import). Everyone may list it; changes need admin: true in your
+local settings (mandos config init --admin yes).
+
+  list [--ids] [--json]                 team clients, one per line (--ids: "id<TAB>name")
+  assign-ids                            give every entry without an id one (once, admin)
+  add <name> (--ssh … | --mstudio …) (--wp-root <p> | --no-wordpress) [options]
+  add --from-local <client> [<name>]    publish one of your clients (keeps its id)
+  set <name> <key> <value>              change a field (ssh, mstudio, port, wp_root,
+  unset <name> <key>                    domain, cloud_folder)
+  rename <name> <new-name>              change the team name (the id stays)
+  remove <name>                         delete an entry (alias: rm)
+
+Every change re-reads the file and refuses to write if it changed meanwhile (Drive has
+no locking).
+`,
+	"team list": `Usage: mandos team list [--ids] [--json]
+
+Prints the team file's client names, one per line. --ids: "id<TAB>name" (entries
+without an id are left out). --json: every entry with its fields, any problem that
+keeps it from being imported, and the name of your client linked to it.
+`,
+	"team assign-ids": `Usage: mandos team assign-ids
+
+Gives every team entry without an id a new one (comments survive). Run once by an
+admin before colleagues import — import refuses entries without an id.
+`,
+	"team add": `Usage: mandos team add <name> (--ssh <user@host> | --mstudio <app@ssh.<cluster>.project.host>)
+                       (--wp-root <path> | --no-wordpress) [--port <n>] [--domain <d>] [--cloud-folder <f>]
+       mandos team add --from-local <client> [<name>]
+
+Adds a client to the team file with a new id. Agenturserver: --ssh with the shared
+account. mStudio: --mstudio with the target WITHOUT a login — every colleague's import
+puts their own mStudio login in front.
+
+--from-local publishes one of YOUR clients under its id (an mStudio target loses your
+login prefix) and links it (origin: team), so nothing is duplicated.
+`,
+	"team set": `Usage: mandos team set <name> <key> <value>
+
+Changes one access field of a team entry: ssh, mstudio, port, wp_root, domain,
+cloud_folder. Refused if the entry would become unimportable. Colleagues get the change
+at their next mandos client import.
+`,
+	"team unset": `Usage: mandos team unset <name> <key>
+
+Removes one field of a team entry. Refused if the entry would become unimportable.
+`,
+	"team rename": `Usage: mandos team rename <name> <new-name>
+
+Changes the team name. The id stays, so colleagues' clients stay linked and keep the
+local names they have.
+`,
+	"team remove": `Usage: mandos team remove <name>      (alias: rm)
+
+Deletes the entry from the team file. Colleagues are asked at their next import whether
+to remove their copy; nobody loses anything silently.
+`,
 	"cloud": `Usage: mandos cloud <subcommand>
 
   base                 the Drive projects root (cloud_base); empty when unset
@@ -1028,25 +1263,40 @@ Prints "available" + exit 0 when the client's project folder exists; otherwise
 `,
 	"config": `Usage: mandos config <subcommand>
 
-  path                                     show the resolved config files + cloud_base
-  get <team-config|cloud-base|local>       print one resolved value (empty if unset)
-  init [--team-config <p>] [--cloud-base <p>]   write the local config
+  path                                     show the resolved config files + settings
+  get <key>                                print one resolved value (empty if unset)
+  init [--team-config <p>] [--cloud-base <p>] [--mstudio-user <login>] [--admin yes|no]
+                                           write the local settings
 `,
 	"config path": `Usage: mandos config path
 
-Shows the local config, the team registry (and whether it's reachable) and cloud_base.
+Shows the local settings, the client registry, the team file (and whether it's
+reachable), cloud_base, the mStudio login and the admin switch.
 `,
-	"config get": `Usage: mandos config get <team-config|cloud-base|local>
+	"config get": `Usage: mandos config get <key>
 
 Prints one resolved value, machine-readable. Empty line + exit 0 when unset.
+
+  team-config     the team file on Google Drive (import source for mandos client import)
+  cloud-base      the Drive projects root
+  local           the local settings file
+  clients         the local client registry
+  mstudio-user    your mStudio login
+  admin           "yes" when this machine may change the team file, else empty
 `,
 	"config init": `Usage: mandos config init [--team-config <path>] [--cloud-base <path>]
+                          [--mstudio-user <login>] [--admin yes|no]
 
-Writes the local config (~/.config/mandos/mandos.yml, or MANDOS_CONFIG). Only the
+Writes the local settings (~/.config/mandos/mandos.yml, or MANDOS_CONFIG). Only the
 flags you pass are changed.
 
-  --team-config <path>   the shared registry file on Google Drive (mandos.team.yml)
-  --cloud-base <path>    the Drive projects root (parent of every project folder)
+  --team-config <path>     the team file on Google Drive (mandos.team.yml) — the source
+                           mandos client import reads; mandos never writes it except
+                           through the admin commands (mandos team …)
+  --cloud-base <path>      the Drive projects root (parent of every project folder)
+  --mstudio-user <login>   your mStudio login (e-mail): the per-user part of every
+                           mStudio SSH target (<login>@<app>@ssh.<cluster>.project.host)
+  --admin yes|no           allow this machine to change the team file (mandos team …)
 `,
 }
 
@@ -1056,17 +1306,24 @@ they live (server path, Google Drive project folder). Tools keep their own setti
 
 Usage: mandos <command> …
 
-  client list [--json]                       list client names
+  client list [--json] [--ids]               list client names (--ids: with their ids)
   client get <name> [<key>] [--json]         show a client (all fields, or one)
   client set <name> <key> <value>            set one field (comment-preserving)
   client unset <name> <key>                  remove one field (comment-preserving)
   client add [<name>]                        add a client (guided wizard on a terminal)
   client edit <name>                         change a client (guided)
+  client rename <name> <new-name>            change the local name (the id stays)
   client remove <name>                       delete a client entry
   client setup-key <name> [--identity <key>] (re)install your SSH key on the server
+  client setup-key --all                     … on every server that doesn't know it yet
   client has <name>                          exit 0 if the client exists, else 1
+  client name <id>                           the local name of the client with this id
+  client import [--dry-run]                  bring the team's clients into your registry
 
   client find <text> [--json]                find clients by name, domain or ssh target
+
+  team list [--ids] [--json]                 the team file's clients (import source)
+  team assign-ids | add | set | unset | rename | remove   change the team file (admin)
 
   ssh <name> [--] <command> [args…]          run a command on the client's server
   wp [--dry] <name> [--] <wp-cli args…>      run WP-CLI in the client's WordPress install
@@ -1077,13 +1334,13 @@ Usage: mandos <command> …
   cloud available <name>                     exit 0 if that folder exists, else 1
 
   config path                                show resolved config + cloud paths
-  config get <team-config|cloud-base|local>  print one resolved value (machine-readable)
-  config init [--team-config p] [--cloud-base p]   write the local config
+  config get <key>                           print one resolved value (machine-readable)
+  config init [--team-config p] [--cloud-base p] [--mstudio-user u] [--admin yes|no]
 
   version | help [<command>]                 e.g. mandos help client add
   help agents                                how AI agents should use mandos
 
-Every command also takes -h / --help. Env overrides: MANDOS_CONFIG, MANDOS_TEAM_CONFIG,
-MANDOS_CLOUD_BASE
+Every command also takes -h / --help. Env overrides: MANDOS_CONFIG, MANDOS_CLIENTS,
+MANDOS_TEAM_CONFIG, MANDOS_CLOUD_BASE
 `)
 }

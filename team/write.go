@@ -1,0 +1,247 @@
+package team
+
+// Writes to the team file — only through the admin commands (mandos team …). The file
+// lives on Google Drive, which has no locking: every write re-reads the file, applies
+// one change to the YAML node tree (comments survive), checks the file didn't change
+// meanwhile, and replaces it atomically (temp file + rename).
+
+import (
+	"bytes"
+	"crypto/rand"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Keys a team entry may hold. Access only — tool settings never go here.
+var allowedKeys = map[string]bool{"ssh": true, "mstudio": true, "port": true, "wp_root": true, "domain": true, "cloud_folder": true}
+
+// AllowedKey reports whether key may be set on a team entry (the id can't be).
+func AllowedKey(key string) bool { return allowedKeys[key] }
+
+var nameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// NewID returns a random (version 4) UUID, lowercase.
+func NewID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// edit applies fn to the clients mapping of the team file and writes it back safely.
+func edit(path string, fn func(cn *yaml.Node) error) error {
+	before, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("team file not found at %s — is your Google Drive mounted?", path)
+		}
+		return err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		doc.Kind = yaml.DocumentNode
+		doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
+	}
+	top := doc.Content[0]
+	cn := mapGet(top, "clients")
+	if cn == nil || cn.Kind != yaml.MappingNode { // absent, or `clients:` with nothing under it
+		cn = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapSet(top, "clients", cn)
+	}
+	cn.Style &^= yaml.FlowStyle
+	if err := fn(cn); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	now, err := os.Stat(path)
+	if err != nil || !now.ModTime().Equal(before.ModTime()) || now.Size() != before.Size() {
+		return fmt.Errorf("the team file changed while mandos was editing it (a colleague? Drive sync?) — nothing was written, try again")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mandos.team.*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp.Name(), before.Mode().Perm())
+	return os.Rename(tmp.Name(), path)
+}
+
+// AssignIDs gives every entry without an id a fresh one. Returns the names it changed.
+func AssignIDs(path string) ([]string, error) {
+	var changed []string
+	err := edit(path, func(cn *yaml.Node) error {
+		for i := 0; i+1 < len(cn.Content); i += 2 {
+			m := cn.Content[i+1]
+			if m.Kind != yaml.MappingNode {
+				if m.Kind == yaml.ScalarNode && m.Value == "" { // `name:` with nothing under it
+					m.Kind, m.Tag, m.Value = yaml.MappingNode, "!!map", ""
+				} else {
+					continue
+				}
+			}
+			if str(m, "id") != "" {
+				continue
+			}
+			m.Content = append([]*yaml.Node{scalar("id"), scalar(NewID())}, m.Content...)
+			changed = append(changed, cn.Content[i].Value)
+		}
+		return nil
+	})
+	return changed, err
+}
+
+// Add creates an entry. id "" mints one. Returns the id.
+func Add(path, name, id string, fields map[string]string) (string, error) {
+	if !nameRe.MatchString(name) {
+		return "", fmt.Errorf("invalid client name %q (lowercase letters, digits, hyphens; not starting/ending with '-')", name)
+	}
+	if id == "" {
+		id = NewID()
+	}
+	e := entryFrom(name, id, fields)
+	if p := e.Problem(); p != "" {
+		return "", fmt.Errorf("%s: %s", name, p)
+	}
+	err := edit(path, func(cn *yaml.Node) error {
+		if mapGet(cn, name) != nil {
+			return fmt.Errorf("the team file already has a client %q", name)
+		}
+		for i := 0; i+1 < len(cn.Content); i += 2 {
+			if str(cn.Content[i+1], "id") == id {
+				return fmt.Errorf("the team file already has this id (as %q)", cn.Content[i].Value)
+			}
+		}
+		m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapSet(m, "id", scalar(id))
+		for _, k := range []string{"ssh", "mstudio", "port", "wp_root", "domain", "cloud_folder"} {
+			if v := fields[k]; v != "" {
+				mapSet(m, k, scalar(v))
+			}
+		}
+		mapSet(cn, name, m)
+		return nil
+	})
+	return id, err
+}
+
+// Set writes one field of an entry; the entry must stay importable.
+func Set(path, name, key, value string) error {
+	if !allowedKeys[key] {
+		return fmt.Errorf("the team file holds access fields only (ssh, mstudio, port, wp_root, domain, cloud_folder), not %q", key)
+	}
+	return edit(path, func(cn *yaml.Node) error {
+		m := mapGet(cn, name)
+		if m == nil {
+			return fmt.Errorf("the team file has no client %q", name)
+		}
+		mapSet(m, key, scalar(value))
+		return check(name, m)
+	})
+}
+
+// Unset removes one field of an entry; the entry must stay importable.
+func Unset(path, name, key string) error {
+	if key == "id" {
+		return fmt.Errorf("the id of a client never changes")
+	}
+	return edit(path, func(cn *yaml.Node) error {
+		m := mapGet(cn, name)
+		if m == nil {
+			return fmt.Errorf("the team file has no client %q", name)
+		}
+		mapDelete(m, key)
+		return check(name, m)
+	})
+}
+
+// Rename changes an entry's team name (the id — and every colleague's link — stays).
+func Rename(path, old, new string) error {
+	if !nameRe.MatchString(new) {
+		return fmt.Errorf("invalid client name %q", new)
+	}
+	return edit(path, func(cn *yaml.Node) error {
+		if mapGet(cn, new) != nil {
+			return fmt.Errorf("the team file already has a client %q", new)
+		}
+		for i := 0; i+1 < len(cn.Content); i += 2 {
+			if cn.Content[i].Value == old {
+				cn.Content[i].Value = new
+				return nil
+			}
+		}
+		return fmt.Errorf("the team file has no client %q", old)
+	})
+}
+
+// Remove deletes an entry. Colleagues' next import asks them whether to remove it too.
+func Remove(path, name string) error {
+	return edit(path, func(cn *yaml.Node) error {
+		if !mapDelete(cn, name) {
+			return fmt.Errorf("the team file has no client %q", name)
+		}
+		return nil
+	})
+}
+
+func check(name string, m *yaml.Node) error {
+	e := Entry{Name: name, ID: str(m, "id"), SSH: str(m, "ssh"), Mstudio: str(m, "mstudio"), Port: str(m, "port")}
+	if p := e.Problem(); p != "" {
+		return fmt.Errorf("%s would become unimportable: %s — nothing was written", name, p)
+	}
+	return nil
+}
+
+func entryFrom(name, id string, f map[string]string) Entry {
+	return Entry{Name: name, ID: id, SSH: f["ssh"], Mstudio: f["mstudio"], Port: f["port"], WPRoot: f["wp_root"], Domain: f["domain"], CloudFolder: f["cloud_folder"]}
+}
+
+func mapSet(m *yaml.Node, key string, val *yaml.Node) {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content[i+1] = val
+			return
+		}
+	}
+	m.Content = append(m.Content, scalar(key), val)
+}
+
+func mapDelete(m *yaml.Node, key string) bool {
+	for i := 0; m != nil && i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			m.Content = append(m.Content[:i], m.Content[i+2:]...)
+			return true
+		}
+	}
+	return false
+}
+
+func scalar(v string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v} }

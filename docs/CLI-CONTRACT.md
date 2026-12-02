@@ -41,6 +41,8 @@ Each row is a promise: the command name, its arguments, its **stdout** shape, an
 | Command | Args | stdout on success | Exit codes | Consumer |
 |---|---|---|---|---|
 | `client list` | — | client names, **one per line** | `0` ok | `access_clients` (who has access) |
+| `client list --ids` | — | `id<TAB>name` per line, registry order (ids minted first if missing) | `0` ok | `wclient_list`, `client_orphans`, `migrate-ids` (0.4.0) |
+| `client name <id>` | id | the local name, single line | `0`; no client with that id → stderr + exit `1` | (wpsite: id → name) |
 | `client has <name>` | name | *(none required)* | `0` exists / `1` missing | `access_has`, `require_access` |
 | `client get <name> <key>` | name, key | the field value, single line | `0`; **field missing but client exists → empty stdout + exit `0`**; client not found → stderr + exit `1` | `client_get` (ssh, wp_root, cloud_folder) |
 | `client get <name>` | name | all fields (`key: value` per line) | `0` | (human/inspection) |
@@ -49,6 +51,8 @@ Each row is a promise: the command name, its arguments, its **stdout** shape, an
 | `client remove <name>` | name | human confirmation (stdout ok) | `0` ok; missing client → exit `1` | user-invoked (wpsite never removes access) |
 | `client setup-key <name> [--identity <key>]` | name (+ flag) | human confirmation | `0` ok / non-zero on failure | user-invoked (wpsite no longer installs keys) |
 | `client add <name> …` | see flags below | human confirmation | `0` ok | mandos GUI (flags); users (wizard) |
+| `client rename <name> <new>` | names | human confirmation | `0` ok; unknown / taken / invalid → `1` | users, mandos GUI |
+| `client import [flags]` | see `client import --help` | human summary (or `--json`) | `0` when the import ran (failed probes don't change it); no/missing team file → `1` | users, mandos GUI |
 | `client edit <name>` | name | human output | `0` ok | users only (interactive; refuses without a terminal) |
 
 **`client get` field-missing semantics are load-bearing.** wpsite reads *optional*
@@ -61,8 +65,14 @@ arbitrary keys today (no whitelist). wpsite reads these access keys — do not r
 them or stop accepting them:
 
 ```
-ssh          port          wp_root       cloud_folder  domain
+ssh          port          wp_root       cloud_folder  domain        id
 ```
+
+**`id` (0.4.0)** is every client's immutable UUID (lowercase, 36 chars). `client get
+<name> id` always answers it (minting it for a pre-0.4.0 entry); `client set|unset
+<name> id` is refused (exit 1). wpsite keys its shared registry and its local client
+folders by it, so a local `client rename` loses nothing. `origin` (`team`|`local`) is
+informational, not pinned.
 
 `port` is present ONLY when the SSH port isn't 22 — consumers must treat "absent" as 22
 and pass `-p` otherwise (wpsite: `_ssh_use_client` → `wpsite_ssh`). `wp_root` absent means
@@ -82,6 +92,15 @@ terminal it runs the wizard. Flags:
 --ssh <user@host>   --wp-root <abs path>   --no-wordpress   --port <n>
 --cloud-folder      --domain               --identity       --no-key
 ```
+
+### `team` (0.4.0)
+
+| Command | stdout on success | Exit codes | Consumer |
+|---|---|---|---|
+| `team list --ids` | `id<TAB>name` per line of the TEAM file (entries without id left out) | `0`; no team file configured / unreachable → `1` | wpsite `forget` (warns when the team still has the client) |
+
+All other `team` subcommands (`assign-ids`, `add`, `set`, `unset`, `rename`, `remove`,
+`list --json`) are admin tools, not consumed by wpsite.
 
 ### `cloud`
 
@@ -107,6 +126,7 @@ configured yet" signal. Keep it. Do not make it error when unset.
 | `config get team-config` | resolved team-file path; **may be empty** | `0` | `_team_config_path`, GUI `get_setup_status` |
 | `config get cloud-base` | resolved `cloud_base`; may be empty | `0` | (parity with `cloud base`) |
 | `config get local` | local config path | `0` | (inspection) |
+| `config get clients` / `mstudio-user` / `admin` | registry path / mStudio login / `yes` or empty | `0` (empty when unset) | mandos GUI (0.4.0, additive) |
 | `config init --team-config <p> [--cloud-base <p>]` | human confirmation | `0` ok | `wpsite setup` + wpsite.app first-run screen |
 
 `config get team-config` and `cloud base` are how **wpsite.app's first-run setup screen**
@@ -115,7 +135,20 @@ stay empty-on-unset + exit 0.
 
 `config init` is the write path both `wpsite setup` (CLI) and the wpsite.app setup screen
 drive. Keep the flag names `--team-config` and `--cloud-base` and the "only overwrite the
-flags you pass" merge behavior.
+flags you pass" merge behavior. (0.4.0 adds `--mstudio-user` and `--admin yes|no`.)
+
+### 0.4.0: the registry is local (breaking, coordinated with wpsite 0.2.0)
+
+- **Where clients live:** every `client` read and write uses the LOCAL registry
+  (`~/.config/mandos/clients.yml`, `MANDOS_CLIENTS`). The team file is only the source
+  of `client import`; reads never depend on the Drive any more, and **writes no longer
+  refuse when the Drive is unmounted** (that rule existed to keep the shared file
+  authoritative). `config get team-config` keeps its output and exit semantics — it now
+  means "the import source", and wpsite still derives its registry location from it.
+- **Ids:** see `id` above; wpsite 0.2.0 reads `client list --ids` / `client get <n> id`
+  and `team list --ids`, and its stub (`test/fixtures/mandos-stub`) implements them.
+- Before the first import a configured machine has an empty registry: `client list`
+  prints nothing (exit 0) plus a stderr hint.
 
 ---
 
@@ -146,7 +179,9 @@ flags you pass" merge behavior.
 - **Hints on stderr** (`→ mandos client setup-key <name>`, "not set up on this machine —
   run: mandos config init …") — wording is free; they never touch stdout or exit codes.
 - **Internal implementation, config file layout, `version` string, added NEW commands or
-  NEW optional flags** (additive changes are safe).
+  NEW optional flags** (additive changes are safe). `mandos version` may print an
+  "update available" line on **stderr** (daily GitHub check; `MANDOS_NO_UPDATE_CHECK=1`
+  turns it off) — stdout stays `mandos <version>`.
 
 ---
 

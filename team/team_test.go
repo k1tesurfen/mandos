@@ -1,0 +1,119 @@
+package team
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const (
+	idA = "11111111-1111-4111-8111-111111111111"
+	idB = "22222222-2222-4222-8222-222222222222"
+	idC = "33333333-3333-4333-8333-333333333333"
+	idD = "44444444-4444-4444-8444-444444444444"
+)
+
+func TestLoadKeepsOrderAndFields(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "team.yml")
+	os.WriteFile(f, []byte(`# comment
+clients:
+  zeta:
+    id: `+idA+`
+    ssh: u@zeta
+    port: "2222"
+    wp_root: /z
+  alpha:
+    id: `+idB+`
+    mstudio: a-yyw56w@ssh.lashorst.project.host
+    domain: alpha.de
+`), 0o644)
+	es, err := Load(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(es) != 2 || es[0].Name != "zeta" || es[1].Name != "alpha" {
+		t.Fatalf("order: %+v", es)
+	}
+	if es[0].Port != "2222" || es[0].WPRoot != "/z" || es[1].Mstudio == "" || es[1].Domain != "alpha.de" {
+		t.Errorf("fields: %+v", es)
+	}
+	if got := es[1].Target("me@agentur.de"); got != "me@agentur.de@a-yyw56w@ssh.lashorst.project.host" {
+		t.Errorf("mStudio target = %q", got)
+	}
+	if _, err := Load(filepath.Join(t.TempDir(), "gone.yml")); err == nil {
+		t.Error("missing team file must error (Drive unmounted)")
+	}
+}
+
+func TestProblems(t *testing.T) {
+	for _, c := range []struct {
+		e  Entry
+		ok bool
+	}{
+		{Entry{ID: idA, SSH: "u@h"}, true},
+		{Entry{ID: idA, Mstudio: "a@h"}, true},
+		{Entry{SSH: "u@h"}, false},
+		{Entry{ID: idA}, false},
+		{Entry{ID: idA, SSH: "u@h", Mstudio: "a@h"}, false},
+		{Entry{ID: idA, Mstudio: "a@h", Port: "2222"}, false},
+	} {
+		if (c.e.Problem() == "") != c.ok {
+			t.Errorf("%+v: problem %q", c.e, c.e.Problem())
+		}
+	}
+}
+
+func kinds(as []Action) map[string]Kind {
+	m := map[string]Kind{}
+	for _, a := range as {
+		m[a.Name] = a.Kind
+	}
+	return m
+}
+
+func TestPlan(t *testing.T) {
+	entries := []Entry{
+		{Name: "acme", ID: idA, SSH: "new@acme", WPRoot: "/a"},     // linked, renamed locally, ssh changed
+		{Name: "baker", ID: idB, SSH: "u@baker"},                   // new, but the name is taken
+		{Name: "cafe", ID: idC, Mstudio: "a-1@ssh.x.project.host"}, // mStudio
+		{Name: "dropped", ID: idD, SSH: "u@d"},                     // tombstoned
+		{Name: "broken", SSH: "u@x"},                               // no id
+	}
+	locals := []Local{
+		{Name: "acme-shop", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "old@acme", "wp_root": "/a", "domain": "mine.de"}},
+		{Name: "baker", ID: "99999999-9999-4999-8999-999999999999", Fields: map[string]string{"ssh": "me@other"}},
+		{Name: "old", ID: "88888888-8888-4888-8888-888888888888", Origin: "team"},
+	}
+	p := Plan(entries, locals, []string{idD}, "", false)
+	got := kinds(p)
+	want := map[string]Kind{"acme-shop": Update, "baker": Clash, "cafe": NeedMstudio, "dropped": Ignored, "broken": Invalid, "old": Gone}
+	for n, k := range want {
+		if got[n] != k {
+			t.Errorf("%s: %q, want %q (all: %v)", n, got[n], k, got)
+		}
+	}
+	for _, a := range p {
+		if a.Name == "acme-shop" {
+			if len(a.Changes) != 1 || a.Changes[0] != (Change{"ssh", "old@acme", "new@acme"}) {
+				t.Errorf("changes = %+v (domain is local-only and must stay)", a.Changes)
+			}
+		}
+	}
+	// With a login the mStudio site is created; with --include-ignored the tombstone too.
+	got = kinds(Plan(entries, locals, []string{idD}, "me@x.de", true))
+	if got["cafe"] != Create || got["dropped"] != Create {
+		t.Errorf("with login + include-ignored: %v", got)
+	}
+	// Same values but a local origin → Update (it gets linked); all equal → Unchanged.
+	same := []Local{{Name: "acme", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "new@acme", "wp_root": "/a"}}}
+	if k := kinds(Plan(entries[:1], same, nil, "", false))["acme"]; k != Unchanged {
+		t.Errorf("identical: %q", k)
+	}
+}
+
+func TestFreeName(t *testing.T) {
+	taken := map[string]bool{"a-team": true, "a-team-2": true}
+	if n := FreeName("a-team", func(s string) bool { return taken[s] }); n != "a-team-3" {
+		t.Errorf("FreeName = %q", n)
+	}
+}

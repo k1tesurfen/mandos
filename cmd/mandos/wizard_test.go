@@ -88,8 +88,9 @@ func (w *wizWorld) wiz(t *testing.T, stdin string, args ...string) result {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"--"}, args...)...)
 	cmd.Env = append(os.Environ(),
-		"MANDOS_CLI_TEST=1", "MANDOS_WIZARD=force",
+		"MANDOS_CLI_TEST=1", "MANDOS_NO_UPDATE_CHECK=1", "MANDOS_WIZARD=force",
 		"MANDOS_CONFIG="+filepath.Join(w.dir, "mandos.yml"),
+		"MANDOS_CLIENTS="+w.reg,
 		"MANDOS_TEAM_CONFIG="+w.team,
 		"MANDOS_CLOUD_BASE="+w.cloud,
 		"HOME="+w.home,
@@ -349,6 +350,8 @@ func TestParseSSHSpec(t *testing.T) {
 		{"ssh -p2222 -i ~/.ssh/k -o StrictHostKeyChecking=no web1@srv.example.com", "web1", "srv.example.com", "2222"},
 		{"ssh -l web1 srv.example.com", "web1", "srv.example.com", ""},
 		{"p682466@p682466.mittwaldserver.info\r\n", "p682466", "p682466.mittwaldserver.info", ""},
+		// mStudio: the user part itself contains "@" — ssh splits on the LAST one.
+		{"me@agentur.de@a-yyw56w@ssh.lashorst.project.host", "me@agentur.de@a-yyw56w", "ssh.lashorst.project.host", ""},
 	}
 	for _, c := range cases {
 		sp := parseSSHSpec(c.in)

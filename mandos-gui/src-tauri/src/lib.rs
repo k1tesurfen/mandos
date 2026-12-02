@@ -1,4 +1,6 @@
 use tauri::Emitter;
+use tauri_plugin_updater::{Update, UpdaterExt};
+use std::sync::Mutex;
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::io::{BufRead, BufReader};
@@ -31,27 +33,39 @@ fn set_dock_icon() {
 // Read-only queries (synchronous — mandos answers fast)
 // ---------------------------------------------------------------------------
 
+// Run `mandos <args…>` and parse its stdout as JSON (`client list --json`, `client
+// import --dry-run --json`, `team list --json`). A non-zero exit returns stderr.
 #[tauri::command]
-fn get_clients() -> Result<Vec<String>, String> {
-    // The registry is the source of truth (a shared YAML on Google Drive). `mandos
-    // client list` prints one name per line and degrades to empty (stderr warning)
-    // when Drive is unmounted.
+fn run_json(args: Vec<String>) -> Result<serde_json::Value, String> {
     let output = Command::new(MANDOS_BIN)
-        .args(["client", "list"])
+        .args(&args)
         .env("PATH", PATH_ENV)
-        .output();
-
-    match output {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            Ok(stdout
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect())
-        }
-        Err(e) => Err(format!("mandos konnte nicht ausgeführt werden: {}", e)),
+        .output()
+        .map_err(|e| format!("mandos konnte nicht ausgeführt werden: {}", e))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    serde_json::from_str::<serde_json::Value>(&stdout)
+        .map_err(|e| format!("Antwort von mandos ließ sich nicht lesen: {}", e))
+}
+
+// Run `mandos <args…>` to completion and return its combined output (for short
+// multi-step edits like a team entry save). A non-zero exit returns the output as error.
+#[tauri::command]
+fn run_sync(args: Vec<String>) -> Result<String, String> {
+    let output = Command::new(MANDOS_BIN)
+        .args(&args)
+        .env("PATH", PATH_ENV)
+        .output()
+        .map_err(|e| format!("mandos konnte nicht ausgeführt werden: {}", e))?;
+    let text = format!(
+        "$ mandos {}\n{}{}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if output.status.success() { Ok(text) } else { Err(text) }
 }
 
 // All fields of one client as a JSON object (`mandos client get <name> --json`).
@@ -75,9 +89,12 @@ fn get_client(name: String) -> Result<serde_json::Value, String> {
 #[derive(serde::Serialize)]
 struct ConfigInfo {
     local: String,
-    team_config: String,
+    clients: String,     // the local client registry
+    team_config: String, // the team file = import source
     team_status: String, // "ok" | "missing" | "none"
     cloud_base: String,
+    mstudio_user: String,
+    admin: bool,
 }
 
 fn mandos_get(key: &str) -> String {
@@ -127,6 +144,9 @@ fn cloud_info(name: String) -> Result<CloudInfo, String> {
 #[tauri::command]
 fn get_config() -> Result<ConfigInfo, String> {
     let local = mandos_get("local");
+    let clients = mandos_get("clients");
+    let mstudio_user = mandos_get("mstudio-user");
+    let admin = mandos_get("admin") == "yes";
     let team_config = mandos_get("team-config");
     let cloud_base = mandos_get("cloud-base");
     let team_status = if team_config.is_empty() {
@@ -136,7 +156,7 @@ fn get_config() -> Result<ConfigInfo, String> {
     } else {
         "missing".to_string()
     };
-    Ok(ConfigInfo { local, team_config, team_status, cloud_base })
+    Ok(ConfigInfo { local, clients, team_config, team_status, cloud_base, mstudio_user, admin })
 }
 
 // ---------------------------------------------------------------------------
@@ -144,8 +164,8 @@ fn get_config() -> Result<ConfigInfo, String> {
 // ---------------------------------------------------------------------------
 
 // Apply field changes to a client. Empty value → unset the (optional) key; a
-// non-empty value → set it. `ssh`/`wp_root` are required and never unset here
-// (the frontend rejects clearing them). Returns a human-readable summary for the
+// non-empty value → set it. `ssh` is required and never unset here (an empty wp_root
+// means "not a WordPress site"). Returns a human-readable summary for the
 // console; a set failure (e.g. Drive unmounted) aborts and is returned as an error.
 #[tauri::command]
 fn save_client(name: String, changes: HashMap<String, String>) -> Result<String, String> {
@@ -156,7 +176,7 @@ fn save_client(name: String, changes: HashMap<String, String>) -> Result<String,
     for key in keys {
         let val = &changes[key];
         if val.is_empty() {
-            if key == "ssh" || key == "wp_root" {
+            if key == "ssh" {
                 return Err(format!("Feld „{}“ darf nicht leer sein.", key));
             }
             // Unset is best-effort: clearing an already-absent key is not an error.
@@ -258,22 +278,68 @@ fn run_mandos(app: tauri::AppHandle, args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Self-update (GitHub Releases, latest.json — see scripts/release.sh). The CLI lives in
+// the app bundle (/usr/local/bin/mandos is a symlink into it), so it updates too.
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct UpdateState(Mutex<Option<Update>>);
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+}
+
+// Looks for a newer release. Offline / dev build / no feed yet: None (never an error the
+// user has to see).
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle, state: tauri::State<'_, UpdateState>) -> Result<Option<UpdateInfo>, String> {
+    if cfg!(debug_assertions) || std::env::var_os("MANDOS_NO_UPDATE").is_some() {
+        return Ok(None);
+    }
+    let found = match app.updater().map_err(|e| e.to_string())?.check().await {
+        Ok(u) => u,
+        Err(_) => return Ok(None),
+    };
+    let info = found.as_ref().map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone() });
+    *state.0.lock().unwrap_or_else(|e| e.into_inner()) = found;
+    Ok(info)
+}
+
+// Downloads and installs the update found by check_update, then restarts the app.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle, state: tauri::State<'_, UpdateState>) -> Result<(), String> {
+    let update = state.0.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("Gerade ist kein Update verfügbar.")?;
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("Update fehlgeschlagen: {e}"))?;
+    app.restart()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(UpdateState::default())
         .setup(|_app| {
             #[cfg(target_os = "macos")]
             set_dock_icon();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_clients,
+            run_json,
+            run_sync,
             get_client,
             get_config,
             cloud_info,
             save_client,
-            run_mandos
+            run_mandos,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

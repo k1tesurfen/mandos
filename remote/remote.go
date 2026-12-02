@@ -646,3 +646,14 @@ func Script(target, port, script string) ([]byte, error) {
 	}
 	return out, nil
 }
+
+// IsMstudio reports whether target is a mittwald mStudio SSH target
+// (<login>@<app>@ssh.<cluster>.project.host). Its keys live in the user's mStudio
+// profile — never in an authorized_keys mandos could write.
+func IsMstudio(target string) bool {
+	host := target
+	if i := strings.LastIndex(host, "@"); i >= 0 {
+		host = host[i+1:]
+	}
+	return strings.HasSuffix(strings.ToLower(host), ".project.host")
+}

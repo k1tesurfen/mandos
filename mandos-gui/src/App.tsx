@@ -1,8 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RefreshCw, CircleUser, UserPlus, Settings } from "lucide-react";
+import { RefreshCw, CircleUser, UserPlus, Settings, Download, Users } from "lucide-react";
 import "./App.css";
+import ImportView from "./ImportView";
+import TeamView from "./TeamView";
+import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, isMstudio } from "./types";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
 // field without it is edit-only (mandos client add has no flag for it — it's set later
@@ -23,26 +26,15 @@ interface FieldDef {
 const FIELDS: FieldDef[] = [
   { key: "ssh", label: "SSH-Ziel", placeholder: "benutzer@server", required: true, addFlag: "ssh",
     hint: "Benutzer und Server für den SSH-Zugang, z. B. web123@ssh.hoster.de." },
-  { key: "wp_root", label: "WordPress-Verzeichnis", placeholder: "/var/www/html", required: true, addFlag: "wp-root",
-    hint: "Absoluter Pfad zur WordPress-Installation auf dem Server." },
+  { key: "wp_root", label: "WordPress-Verzeichnis", placeholder: "/var/www/html", addFlag: "wp-root",
+    hint: "Absoluter Pfad zur WordPress-Installation auf dem Server. Leer = keine WordPress-Seite." },
   { key: "domain", label: "Live-Domain", placeholder: "beispiel.de", addFlag: "domain",
     hint: "Die Live-Domain der Website – wird für die Cloud-Zuordnung genutzt." },
   { key: "cloud_folder", label: "Cloud-Projektordner", placeholder: "beispiel.de", addFlag: "cloud-folder",
     hint: "Name des Projektordners in Google Drive (portabel – bevorzugt gegenüber dem festen Pfad)." },
 ];
 
-// A DNS-label-safe client name (mirrors mandos ValidName): lowercase letters, digits
-// and hyphens, not starting/ending with a hyphen.
-const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
-
-type View = "client" | "new" | "config";
-
-interface ConfigInfo {
-  local: string;
-  team_config: string;
-  team_status: string; // ok | missing | none
-  cloud_base: string;
-}
+type View = "client" | "new" | "import" | "team" | "config";
 
 interface CloudInfo {
   path: string;
@@ -53,7 +45,11 @@ const emptyRecord = (): Record<string, string> =>
   Object.fromEntries(FIELDS.map((f) => [f.key, ""]));
 
 function App() {
-  const [clients, setClients] = useState<string[]>([]);
+  const [clientList, setClientList] = useState<ClientSummary[]>([]);
+  const clients = clientList.map((c) => c.name);
+  // Linked clients whose values differ from the team file: name → changes (from the
+  // import dry run). Applied by the next import.
+  const [drift, setDrift] = useState<Record<string, Change[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<View>("config");
   const [selected, setSelected] = useState<string | null>(null);
@@ -74,10 +70,21 @@ function App() {
   const [config, setConfig] = useState<ConfigInfo | null>(null);
   const [cfgTeam, setCfgTeam] = useState<string>("");
   const [cfgCloud, setCfgCloud] = useState<string>("");
+  const [cfgMstudio, setCfgMstudio] = useState<string>("");
+  const [cfgAdmin, setCfgAdmin] = useState<boolean>(false);
+  const [addWordPress, setAddWordPress] = useState<boolean>(true);
+
+  // Rename (modal)
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameTo, setRenameTo] = useState<string>("");
 
   // Destructive confirm (remove) — type the client name
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [confirmInput, setConfirmInput] = useState<string>("");
+
+  // Self-update (GitHub Releases): checked once at start; installing restarts the app.
+  const [update, setUpdate] = useState<{ version: string; current: string } | null>(null);
+  const [updating, setUpdating] = useState(false);
 
   const terminalRef = useRef<HTMLPreElement>(null);
 
@@ -87,13 +94,22 @@ function App() {
 
   const refreshClients = async () => {
     try {
-      const cl = await invoke<string[]>("get_clients");
-      setClients(cl);
+      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
+      setClientList(cl);
       setError(null);
       // Drop a selection that has vanished (e.g. the client was removed).
-      setSelected((prev) => (prev && cl.includes(prev) ? prev : null));
+      setSelected((prev) => (prev && cl.some((c) => c.name === prev) ? prev : null));
     } catch (err: any) {
       setError(err.toString());
+    }
+    // Drift: best effort — no team file / Drive unmounted simply means no markers.
+    try {
+      const plan = await invoke<ImportRow[]>("run_json", { args: ["client", "import", "--dry-run", "--json"] });
+      const d: Record<string, Change[]> = {};
+      for (const r of plan) if (r.action === "update" && r.changes?.length) d[r.name] = r.changes;
+      setDrift(d);
+    } catch {
+      setDrift({});
     }
   };
 
@@ -117,6 +133,8 @@ function App() {
       setConfig(c);
       setCfgTeam(c.team_config);
       setCfgCloud(c.cloud_base);
+      setCfgMstudio(c.mstudio_user);
+      setCfgAdmin(c.admin);
     } catch (err: any) {
       log(`\n[Fehler] Konfiguration konnte nicht geladen werden: ${err}\n`);
     }
@@ -125,7 +143,18 @@ function App() {
   useEffect(() => {
     refreshClients();
     loadConfig();
+    invoke<{ version: string; current: string } | null>("check_update").then(setUpdate).catch(() => {});
   }, []);
+
+  const installUpdate = async () => {
+    setUpdating(true);
+    try {
+      await invoke("install_update"); // restarts the app on success
+    } catch (err: any) {
+      log(`\n[Update] ${err}\n`);
+      setUpdating(false);
+    }
+  };
 
   // Load the selected client's fields whenever the selection changes. Skipped while a
   // command runs — when it finishes (isRunning → false) this re-fires and loads the
@@ -182,7 +211,7 @@ function App() {
     if (cur !== was) changed[f.key] = cur;
   }
   const dirty = Object.keys(changed).length > 0;
-  const requiredOk = (fields.ssh || "").trim() !== "" && (fields.wp_root || "").trim() !== "";
+  const requiredOk = (fields.ssh || "").trim() !== "";
 
   const saveClient = async () => {
     if (!selected || !dirty || !requiredOk || isRunning) return;
@@ -226,21 +255,31 @@ function App() {
     await runStream(["client", "remove", name]);
   };
 
+  const renameOk = NAME_RE.test(renameTo) && !clients.includes(renameTo);
+  const doRename = async () => {
+    if (!renaming || !renameOk) return;
+    const to = renameTo;
+    setRenaming(null);
+    await runStream(["client", "rename", renaming, to]);
+    setSelected(to);
+  };
+
   // ---- new client ----------------------------------------------------------
 
   const addNameValid = NAME_RE.test(addName);
   const addNameTaken = clients.includes(addName);
-  const addRequiredOk = (addFields.ssh || "").trim() !== "" && (addFields.wp_root || "").trim() !== "";
+  const addRequiredOk = (addFields.ssh || "").trim() !== "" && (!addWordPress || (addFields.wp_root || "").trim().startsWith("/"));
   const addReady = addNameValid && !addNameTaken && addRequiredOk;
 
   const submitAdd = async () => {
     if (!addReady || isRunning) return;
     const args = ["client", "add", addName];
     for (const f of FIELDS) {
-      if (!f.addFlag) continue;
+      if (!f.addFlag || (f.key === "wp_root" && !addWordPress)) continue;
       const v = (addFields[f.key] || "").trim();
       if (v !== "") args.push(`--${f.addFlag}`, v);
     }
+    if (!addWordPress) args.push("--no-wordpress");
     if (!addInstallKey) args.push("--no-key");
     // Reset the form; the new client will appear after refresh, then select it.
     const newName = addName;
@@ -258,10 +297,8 @@ function App() {
     const args = ["config", "init"];
     if (cfgTeam.trim() !== "") args.push("--team-config", cfgTeam.trim());
     if (cfgCloud.trim() !== "") args.push("--cloud-base", cfgCloud.trim());
-    if (args.length === 2) {
-      log("\n[Hinweis] Bitte mindestens Team-Konfiguration oder Cloud-Basis angeben.\n");
-      return;
-    }
+    if (cfgMstudio.trim() !== "") args.push("--mstudio-user", cfgMstudio.trim());
+    args.push("--admin", cfgAdmin ? "yes" : "no");
     await runStream(args);
   };
 
@@ -274,17 +311,22 @@ function App() {
   };
   const goNew = () => { if (!isRunning) { setView("new"); } };
   const goConfig = () => { if (!isRunning) { setView("config"); } };
+  const goImport = () => { if (!isRunning) { setView("import"); } };
+  const goTeam = () => { if (!isRunning) { setView("team"); } };
+  const sel = clientList.find((c) => c.name === selected);
 
   // ---- header text ---------------------------------------------------------
 
-  const headerTitle =
-    view === "client" ? `Kunde: ${selected}` : view === "new" ? "Neuer Kunde" : "Konfiguration";
-  const headerSubtitle =
-    view === "client"
-      ? "SSH-Zugang und Cloud-Zuordnung dieses Kunden verwalten"
-      : view === "new"
-      ? "Einen SSH-Kunden anlegen und den SSH-Schlüssel installieren"
-      : "Diesen Rechner mit der geteilten Kunden-Registry und Google Drive verbinden";
+  const headerTitle = {
+    client: `Kunde: ${selected}`, new: "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", config: "Konfiguration",
+  }[view];
+  const headerSubtitle = {
+    client: "SSH-Zugang und Cloud-Zuordnung dieses Kunden verwalten",
+    new: "Einen eigenen Kunden anlegen und den SSH-Schlüssel installieren",
+    import: "Die Kunden des Teams in deine lokale Liste übernehmen – jederzeit wiederholbar",
+    team: "Die geteilte Liste, aus der alle importieren (nur für Admins)",
+    config: "Diesen Rechner mit Team-Datei, Google Drive und mStudio verbinden",
+  }[view];
 
   // ---- field input helper --------------------------------------------------
 
@@ -343,11 +385,15 @@ function App() {
                   >
                     <span className="client-icon"><CircleUser size={16} strokeWidth={2} /></span>
                     <span className="client-name">{name}</span>
+                    {drift[name] && <span className="drift-dot" title="Weicht vom Team ab – wird beim nächsten Import übernommen" />}
+                    <span className={`origin-badge ${clientList.find((c) => c.name === name)?.origin === "team" ? "team" : "local"}`}>
+                      {clientList.find((c) => c.name === name)?.origin === "team" ? "Team" : "Lokal"}
+                    </span>
                   </button>
                 </li>
               ))}
               {clients.length === 0 && !error && (
-                <li className="empty-state">Keine Kunden – ist Google Drive verbunden?</li>
+                <li className="empty-state">Noch keine Kunden – importiere die des Teams.</li>
               )}
               {error && <li className="error-state" title={error}>Registry konnte nicht geladen werden</li>}
             </ul>
@@ -357,11 +403,25 @@ function App() {
             <div className="section-header">SYSTEM</div>
             <ul className="nav-list">
               <li>
+                <button className={`nav-item ${view === "import" ? "active" : ""}`} onClick={goImport} disabled={isRunning}>
+                  <span className="client-icon"><Download size={16} strokeWidth={2} /></span>
+                  <span>Vom Team importieren</span>
+                </button>
+              </li>
+              <li>
                 <button className={`nav-item ${view === "new" ? "active" : ""}`} onClick={goNew} disabled={isRunning}>
                   <span className="client-icon"><UserPlus size={16} strokeWidth={2} /></span>
                   <span>Neuer Kunde</span>
                 </button>
               </li>
+              {config?.admin && (
+                <li>
+                  <button className={`nav-item ${view === "team" ? "active" : ""}`} onClick={goTeam} disabled={isRunning}>
+                    <span className="client-icon"><Users size={16} strokeWidth={2} /></span>
+                    <span>Team-Datei</span>
+                  </button>
+                </li>
+              )}
               <li>
                 <button className={`nav-item ${view === "config" ? "active" : ""}`} onClick={goConfig} disabled={isRunning}>
                   <span className="client-icon"><Settings size={16} strokeWidth={2} /></span>
@@ -380,6 +440,14 @@ function App() {
             <h2 className="current-title">{headerTitle}</h2>
             <p className="current-subtitle">{headerSubtitle}</p>
           </div>
+          {update && (
+            <div className="update-banner">
+              <span>Update {update.version} verfügbar (du hast {update.current})</span>
+              <button className="btn-primary" onClick={installUpdate} disabled={updating || isRunning}>
+                {updating ? "Wird installiert …" : "Update installieren"}
+              </button>
+            </div>
+          )}
           <div className="status-indicator">
             {isRunning ? (
               <div className="status-badge running"><span className="spinner" />Befehl läuft</div>
@@ -393,12 +461,27 @@ function App() {
           {/* ---- Client detail ---- */}
           {view === "client" && selected && (
             <div className="detail">
+              {drift[selected] && (
+                <div className="detail-card warn-card">
+                  <div className="detail-card-title">Weicht vom Team ab</div>
+                  {drift[selected].map((c) => (
+                    <div key={c.Key} className="mono small">{c.Key}: {c.From || "—"} → {c.To}</div>
+                  ))}
+                  <p className="form-hint">Der nächste Import übernimmt die Werte des Teams.</p>
+                  <div className="detail-actions"><button className="btn-primary" onClick={goImport} disabled={isRunning}>Zum Import</button></div>
+                </div>
+              )}
               <div className="detail-card">
-                <div className="detail-card-title">Stammdaten</div>
+                <div className="detail-card-title">
+                  Stammdaten
+                  <span className={`origin-badge ${sel?.origin === "team" ? "team" : "local"}`}>{sel?.origin === "team" ? "aus dem Team" : "nur lokal"}</span>
+                </div>
+                {sel?.id && <p className="form-hint mono small">ID {sel.id}</p>}
+                {sel?.origin === "team" && <p className="form-hint">Felder, die das Team setzt, überschreibt der nächste Import wieder.</p>}
                 <div className="field-grid">
                   {FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
                 </div>
-                {!requiredOk && <span className="form-hint error">SSH-Ziel und WordPress-Verzeichnis dürfen nicht leer sein.</span>}
+                {!requiredOk && <span className="form-hint error">Das SSH-Ziel darf nicht leer sein.</span>}
                 <div className="detail-actions">
                   <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || isRunning}>
                     Speichern
@@ -412,12 +495,14 @@ function App() {
               </div>
 
               <div className="actions-grid">
-                <button className="action-card" onClick={() => runStream(["client", "setup-key", selected])} disabled={isRunning}>
+                <button className="action-card" onClick={() => runStream(["client", "setup-key", selected])} disabled={isRunning || isMstudio(sel?.ssh)}>
                   <div className="action-card-header">
                     <span className="action-title">SSH-Schlüssel installieren</span>
                     <span className="action-cmd">mandos client setup-key</span>
                   </div>
-                  <p className="action-desc">Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog.</p>
+                  <p className="action-desc">{isMstudio(sel?.ssh)
+                    ? "mStudio-Seite: dein Schlüssel liegt in deinem mStudio-Profil (Onboarding) – hier gibt es nichts zu installieren."
+                    : "Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog."}</p>
                 </button>
 
                 <button className="action-card" onClick={() => runStream(["ssh", selected, "--", "uname", "-a"])} disabled={isRunning}>
@@ -436,6 +521,14 @@ function App() {
                   <p className="action-desc">Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist.</p>
                 </button>
 
+                <button className="action-card" onClick={() => { setRenaming(selected); setRenameTo(selected); }} disabled={isRunning}>
+                  <div className="action-card-header">
+                    <span className="action-title">Umbenennen</span>
+                    <span className="action-cmd">mandos client rename</span>
+                  </div>
+                  <p className="action-desc">Gibt dem Kunden bei dir einen anderen Namen. Die ID bleibt – Team-Verknüpfung und wpsite-Daten bleiben erhalten.</p>
+                </button>
+
                 <button
                   className="action-card destructive"
                   onClick={() => { setConfirmRemove(selected); setConfirmInput(""); }}
@@ -445,7 +538,7 @@ function App() {
                     <span className="action-title">Entfernen</span>
                     <span className="action-cmd">mandos client remove</span>
                   </div>
-                  <p className="action-desc">Löscht den Zugangseintrag des Kunden aus der geteilten Registry. Der Projektordner in Google Drive bleibt unberührt. Unwiderruflich.</p>
+                  <p className="action-desc">Löscht den Zugangseintrag bei dir. {sel?.origin === "team" ? "Ein späterer Import holt ihn nicht zurück (außer du wählst das ausdrücklich)." : ""} Der Projektordner in Google Drive bleibt unberührt.</p>
                 </button>
               </div>
             </div>
@@ -479,8 +572,12 @@ function App() {
                     <span className="field-hint">Kurzer, eindeutiger Bezeichner – wird zum Registry-Schlüssel.</span>
                   )}
                 </label>
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={addWordPress} onChange={(e) => setAddWordPress(e.target.checked)} />
+                  <span>WordPress-Seite</span>
+                </label>
                 <div className="field-grid">
-                  {FIELDS.filter((f) => f.addFlag).map((f) => FieldInput(addFields, setAddFields, f, false))}
+                  {FIELDS.filter((f) => f.addFlag && (addWordPress || f.key !== "wp_root")).map((f) => FieldInput(addFields, setAddFields, f, false))}
                 </div>
                 <label className="checkbox-row">
                   <input type="checkbox" checked={addInstallKey} onChange={(e) => setAddInstallKey(e.target.checked)} />
@@ -495,6 +592,14 @@ function App() {
             </div>
           )}
 
+          {view === "import" && (
+            <ImportView runStream={runStream} isRunning={isRunning} config={config} takenNames={clients} goConfig={goConfig} />
+          )}
+
+          {view === "team" && config?.admin && (
+            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} />
+          )}
+
           {/* ---- Config ---- */}
           {view === "config" && (
             <div className="detail">
@@ -506,7 +611,11 @@ function App() {
                     <dd><code>{config?.local || "…"}</code></dd>
                   </div>
                   <div className="config-row">
-                    <dt>Team-Konfiguration</dt>
+                    <dt>Deine Kunden</dt>
+                    <dd><code>{config?.clients || "…"}</code></dd>
+                  </div>
+                  <div className="config-row">
+                    <dt>Team-Datei (Import-Quelle)</dt>
                     <dd>
                       <code>{config?.team_config || "(keine)"}</code>
                       {config && config.team_status !== "none" && (
@@ -520,6 +629,10 @@ function App() {
                     <dt>Cloud-Basis</dt>
                     <dd><code>{config?.cloud_base || "(nicht gesetzt)"}</code></dd>
                   </div>
+                  <div className="config-row">
+                    <dt>mStudio-Login</dt>
+                    <dd><code>{config?.mstudio_user || "(nicht gesetzt)"}</code></dd>
+                  </div>
                 </dl>
               </div>
 
@@ -527,7 +640,7 @@ function App() {
                 <div className="detail-card-title">Einrichten</div>
                 <div className="field-grid">
                   <label className="field-row">
-                    <span className="field-label">Team-Konfiguration</span>
+                    <span className="field-label">Team-Datei</span>
                     <input
                       className="field-input"
                       type="text"
@@ -536,7 +649,7 @@ function App() {
                       onChange={(e) => setCfgTeam(e.target.value)}
                       spellCheck={false}
                     />
-                    <span className="field-hint">Pfad zur geteilten Kunden-Registry (YAML) in Google Drive.</span>
+                    <span className="field-hint">Pfad zur mandos.team.yml in Google Drive – die Liste, aus der du importierst. mandos schreibt sie nur über die Admin-Funktionen.</span>
                   </label>
                   <label className="field-row">
                     <span className="field-label">Cloud-Basis</span>
@@ -550,7 +663,23 @@ function App() {
                     />
                     <span className="field-hint">Projekte-Wurzel in Drive – darunter liegen die Kunden-Projektordner.</span>
                   </label>
+                  <label className="field-row">
+                    <span className="field-label">mStudio-Login</span>
+                    <input
+                      className="field-input"
+                      type="text"
+                      value={cfgMstudio}
+                      placeholder="vorname@agentur.de"
+                      onChange={(e) => setCfgMstudio(e.target.value)}
+                      spellCheck={false}
+                    />
+                    <span className="field-hint">Dein mittwald-mStudio-Login (E-Mail). Er steht vorn in jedem mStudio-SSH-Ziel: &lt;Login&gt;@&lt;App&gt;@ssh.….project.host</span>
+                  </label>
                 </div>
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={cfgAdmin} onChange={(e) => setCfgAdmin(e.target.checked)} />
+                  <span>Admin: dieser Rechner darf die Team-Datei ändern</span>
+                </label>
                 <div className="detail-actions">
                   <button className="btn-primary" onClick={saveConfig} disabled={isRunning}>
                     Speichern
@@ -577,6 +706,26 @@ function App() {
         </section>
       </main>
 
+      {renaming && (
+        <div className="modal-backdrop" onClick={() => setRenaming(null)}>
+          <div className="confirm-overlay" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-card">
+              <h3>Kunde umbenennen</h3>
+              <p className="confirm-desc">Nur dein lokaler Name ändert sich. Die ID bleibt, damit bleiben Team-Verknüpfung und wpsite-Daten erhalten.</p>
+              <div className="confirm-form">
+                <label htmlFor="rename-input">Neuer Name für <strong>{renaming}</strong>:</label>
+                <input id="rename-input" type="text" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} autoFocus spellCheck={false} />
+                {renameTo !== renaming && !renameOk && <span className="field-hint error">Ungültig oder schon vergeben.</span>}
+                <div className="confirm-buttons">
+                  <button className="btn-cancel" onClick={() => setRenaming(null)}>Abbrechen</button>
+                  <button className="btn-primary" onClick={doRename} disabled={!renameOk}>Umbenennen</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Remove confirmation overlay */}
       {confirmRemove && (
         <div className="modal-backdrop" onClick={() => setConfirmRemove(null)}>
@@ -584,7 +733,7 @@ function App() {
             <div className="confirm-card">
               <h3>⚠️ Kunde entfernen</h3>
               <p>
-                Du bist dabei, den Kunden <strong>{confirmRemove}</strong> unwiderruflich aus der geteilten Registry zu löschen.
+                Du bist dabei, den Kunden <strong>{confirmRemove}</strong> aus deiner Kundenliste zu löschen.
               </p>
               <p className="confirm-desc">Der Projektordner in Google Drive bleibt unberührt. Der Eintrag (SSH-Zugang, Cloud-Zuordnung) geht verloren.</p>
               <div className="confirm-form">

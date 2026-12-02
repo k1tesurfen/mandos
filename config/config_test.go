@@ -95,38 +95,50 @@ func TestTeamPath(t *testing.T) {
 
 func TestClientFileResolution(t *testing.T) {
 	dir := t.TempDir()
-	local := filepath.Join(dir, "local.yml")
-	team := filepath.Join(dir, "team.yml")
-	if err := os.WriteFile(team, []byte("clients: {}\n"), 0o644); err != nil {
+	t.Setenv("MANDOS_CONFIG", filepath.Join(dir, "cfg", "mandos.yml"))
+	t.Setenv("MANDOS_CLIENTS", "")
+	t.Setenv("MANDOS_TEAM_CONFIG", filepath.Join(dir, "team.yml")) // never the registry
+	want := filepath.Join(dir, "cfg", "clients.yml")
+	if p, err := ClientFileRead(); err != nil || p != want {
+		t.Errorf("read: %q, %v; want %q", p, err, want)
+	}
+	if p, err := ClientFileWrite(); err != nil || p != want {
+		t.Errorf("write: %q, %v; want %q", p, err, want)
+	}
+	t.Setenv("MANDOS_CLIENTS", "/x/c.yml")
+	if p := ClientsPath(); p != "/x/c.yml" {
+		t.Errorf("MANDOS_CLIENTS override: %q", p)
+	}
+}
+
+func TestNeedsImport(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MANDOS_CONFIG", filepath.Join(dir, "mandos.yml"))
+	t.Setenv("MANDOS_CLIENTS", filepath.Join(dir, "clients.yml"))
+	t.Setenv("MANDOS_TEAM_CONFIG", "")
+	if NeedsImport() {
+		t.Error("no team file configured → nothing to import")
+	}
+	t.Setenv("MANDOS_TEAM_CONFIG", filepath.Join(dir, "team.yml"))
+	if !NeedsImport() {
+		t.Error("team configured, no clients.yml → NeedsImport")
+	}
+	os.WriteFile(filepath.Join(dir, "clients.yml"), []byte("clients: {}\n"), 0o644)
+	if NeedsImport() {
+		t.Error("clients.yml exists → no import hint")
+	}
+}
+
+func TestMstudioUserAndAdmin(t *testing.T) {
+	t.Setenv("MANDOS_CONFIG", filepath.Join(t.TempDir(), "mandos.yml"))
+	if u, _ := MstudioUser(); u != "" || IsAdmin() {
+		t.Fatalf("fresh: user %q admin %v", u, IsAdmin())
+	}
+	if err := WriteLocal(&Local{MstudioUser: " a@b.de ", Admin: true}); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("MANDOS_CONFIG", local)
-
-	// Team configured + present → both read and write resolve to the team file.
-	t.Setenv("MANDOS_TEAM_CONFIG", team)
-	if p, err := ClientFileRead(); err != nil || p != team {
-		t.Errorf("read (team present): %q, %v", p, err)
-	}
-	if p, err := ClientFileWrite(); err != nil || p != team {
-		t.Errorf("write (team present): %q, %v", p, err)
-	}
-
-	// Team configured but MISSING (Drive unmounted) → both error.
-	t.Setenv("MANDOS_TEAM_CONFIG", filepath.Join(dir, "gone.yml"))
-	if _, err := ClientFileRead(); err == nil {
-		t.Error("ClientFileRead should error when the team file is missing")
-	}
-	if _, err := ClientFileWrite(); err == nil {
-		t.Error("ClientFileWrite should refuse when the team file is missing")
-	}
-
-	// No team configured → both fall back to the local file.
-	t.Setenv("MANDOS_TEAM_CONFIG", "")
-	if p, err := ClientFileRead(); err != nil || p != local {
-		t.Errorf("read (solo): %q, %v", p, err)
-	}
-	if p, err := ClientFileWrite(); err != nil || p != local {
-		t.Errorf("write (solo): %q, %v", p, err)
+	if u, _ := MstudioUser(); u != "a@b.de" || !IsAdmin() {
+		t.Errorf("user %q admin %v", u, IsAdmin())
 	}
 }
 

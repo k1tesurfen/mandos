@@ -1,28 +1,30 @@
-# mandos TEAM config — the SHARED client registry. Put this on a mounted Google Drive
-# shared drive and point each colleague's local config at it via `team_config:`.
+# mandos TEAM file — the shared list every colleague IMPORTS from
+# (`mandos client import`). Lives on the shared Google Drive; each colleague's local
+# settings point at it via `team_config:`.
 #
-# This file holds ONLY the `clients:` map (the single source of truth). Do NOT add
-# machine-specific settings (cloud_base) here — those are per-user, in each local file.
-# Manage entries with `mandos client add/set/unset/remove` (comment-preserving).
+# Since mandos 0.4.0 it is NOT anyone's registry: everyone's clients live in their own
+# ~/.config/mandos/clients.yml. Import matches entries by `id` (never by name — people
+# may rename clients locally); team-set fields overwrite on re-import, fields left out
+# here stay local. Change this file with `mandos team …` (admins) — every write checks
+# that the file didn't change meanwhile (Drive has no locking). Hand edits are fine;
+# run `mandos team assign-ids` after adding entries by hand.
+#
 # ACCESS fields only — mandos is the keyholder. Tool settings (WordPress, backups,
-# maintenance) live in each tool's own registry, keyed by the same client ID.
-#
-# Sharing this file shares the client DEFINITIONS, not access. SSH keys are per-person
-# (in ~/.ssh) — each colleague installs their key on each server via
-# `mandos client add` / `mandos client setup-key`.
-#
-# CAUTION: Google Drive has no file locking. Coordinate simultaneous edits.
+# maintenance) live in each tool's own registry, keyed by the same id.
 
 clients:
-  acme:
-    ssh: ubuntu@acme-industrial.com   # ssh target (user@host) for the production server
-    wp_root: /var/www/acme.com        # absolute path of the site on that server
-    # Optional access-level fields:
-    # domain: acme.com                # production domain (used to derive the Drive folder)
-    # cloud_folder: acme-final.de     # PORTABLE Drive project-folder NAME under cloud_base
-    # WordPress/maintenance settings do NOT go here — they live in wpsite's own registry
-    # (…/01_Global/wpsite/wpsite.team.yml). mandos is the keyholder, nothing more.
+  acme:                                    # the team's name = default local name
+    id: 3f2a9c1e-5b7d-4e21-9a0c-6d8e1f2b3c4d   # written by mandos team assign-ids / add
+    ssh: acme@agentur-server.example        # AGENTURSERVER: the shared account; each
+                                            # colleague installs their OWN key on it
+                                            # (mandos client setup-key --all)
+    wp_root: /html/wordpress                # absent = not a WordPress site
+    domain: acme.com                        # optional
+    # cloud_folder: acme-final.de           # optional: Drive project-folder NAME
 
   baker:
-    ssh: root@bakery-shop.net
-    wp_root: /var/www/html
+    id: 8b1d0f3a-2c4e-4f6a-8b9c-0d1e2f3a4b5c
+    mstudio: a-yyw56w@ssh.lashorst.project.host   # mSTUDIO: WITHOUT a login — import
+                                            # makes it <your mstudio_user>@a-yyw56w@ssh…
+                                            # (keys: your mStudio profile; no port)
+    wp_root: /html/baker

@@ -1,12 +1,20 @@
-# mandos LOCAL config — per-user, per-machine. Lives at ~/.config/mandos/mandos.yml
-# (override with MANDOS_CONFIG). Holds only machine-specific settings; the shared
-# client list lives in the team file below.
+# mandos LOCAL settings — per-user, per-machine. Lives at ~/.config/mandos/mandos.yml
+# (override with MANDOS_CONFIG). Your clients are NOT here but next to it, in
+# clients.yml (override with MANDOS_CLIENTS) — written by mandos client add/import/….
 
-# Path to the shared clients YAML on your mounted Google Drive (see
-# mandos.team.yml.example). Per-user, because every Drive mount path differs.
-# Omit to run solo — clients then live in THIS file under a `clients:` key.
+# The team file on your mounted Google Drive (see mandos.team.yml.example): the list
+# `mandos client import` reads. Per-user, because every Drive mount path differs.
+# mandos never writes it, except through the admin commands (mandos team …).
 team_config: /Users/you/Library/CloudStorage/GoogleDrive-you@example.com/Shared drives/team/01_Global/mandos/mandos.team.yml
 
 # Google Drive projects root — the parent of every client's project folder
 # (<cloud_base>/<cloud_folder or domain>). Omit if you don't use the Drive.
 cloud_base: /Users/you/Library/CloudStorage/GoogleDrive-you@example.com/Shared drives/team/LIVE_WEB
+
+# Your mittwald mStudio login. Import builds every mStudio SSH target from it:
+# <mstudio_user>@<the team's mstudio part>. Your key lives in your mStudio profile.
+mstudio_user: vorname@agentur.de
+
+# Allow this machine to change the team file (mandos team …, the GUI's Team view).
+# A guard against accidents — Drive permissions are the real access control.
+# admin: true

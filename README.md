@@ -1,5 +1,25 @@
 # mandos
 
+## Installieren
+
+macOS mit Apple Silicon (M1 oder neuer). Im Terminal:
+
+```sh
+curl -fsSL https://github.com/k1tesurfen/mandos/releases/latest/download/install.sh | bash
+```
+
+Installiert **mandos.app** nach `/Programme` und den Befehl `mandos` nach
+`/usr/local/bin`. Danach in der App unter *Konfiguration* die Team-Datei, Google Drive und
+deinen mStudio-Login eintragen, dann *Vom Team importieren* →
+*Schlüssel überall installieren*. Updates bietet die App selbst an.
+([Neueste Version](https://github.com/k1tesurfen/mandos/releases/latest) ·
+[DMG direkt](https://github.com/k1tesurfen/mandos/releases/latest/download/mandos.dmg) —
+die App ist nicht von Apple signiert; beim DMG fragt macOS deshalb einmal unter
+*Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen* nach, und der Befehl
+`mandos` fehlt dann noch. Der Einzeiler oben vermeidet beides.)
+
+---
+
 Internal **keyholder** — the shared foundation our tools build on. Named for the Vala
 who keeps the records: Mandos knows **who our clients are**, **how to reach their
 servers** (SSH target + your key), and **where each client lives** (the site's path on
@@ -16,49 +36,82 @@ the client ID.
 > and can't be indexed by `pkg.go.dev`. It's a locally-built CLI; tools shell out to it.
 
 **Used by `wpsite`** for access: it reads `ssh`, `wp_root` and `cloud_folder` per client
-and `cloud base`, while keeping its own SSH *connection* multiplexing for backups/apply.
+and `cloud base`, and keys its own data by the client's `id` (`client list --ids`), while
+keeping its own SSH *connection* multiplexing for backups/apply.
 SSH keys are installed with `mandos client setup-key` (wpsite never does it). A machine
 is configured once with `mandos config init` (below).
 
 ## What it does
 
-- **Client registry** — a shared `clients:` map with ACCESS fields only (`ssh`,
-  `wp_root`, `cloud_folder`, `domain`) on a mounted Google Drive, edited
-  comment-preservingly (like `yq -i`). Two layers: a per-user **local** config points at
-  the **team** file; team is authoritative.
+- **Client registry** — every colleague's OWN `clients:` map
+  (`~/.config/mandos/clients.yml`) with ACCESS fields only (`ssh`, `port`, `wp_root`,
+  `cloud_folder`, `domain`), edited comment-preservingly (like `yq -i`). Each client has
+  an immutable **id** (UUID); names are local and renamable.
+- **Team import** — the team file on Google Drive (`mandos.team.yml`) is the shared list
+  everyone imports from (`mandos client import`, re-runnable, matched by id). Agenturserver
+  sites carry their shared account (`ssh:`); mittwald **mStudio** sites carry only the
+  per-site part (`mstudio: <app>@ssh.<cluster>.project.host`) and each colleague's own
+  mStudio login is put in front. Only admins change the team file (`mandos team …`).
 - **SSH access** — multiplexed connections to client servers (one auth, reused) and
   key onboarding (probe → `ssh-copy-id` → manual `authorized_keys` fallback on macOS).
 - **Google Drive** — resolve each client's project folder and check it's reachable
   (never creating it). What tools store inside is their business.
 
-## Install
-
-```sh
-make install            # builds and installs to /usr/local/bin/mandos
-```
-
-Requires Go, and at runtime: `ssh` (and `rsync`/`ssh-copy-id` where available).
-
-## Setup
+## Setup (a new colleague)
 
 ```sh
 mandos config init \
   --team-config "/…/GoogleDrive/…/01_Global/mandos/mandos.team.yml" \
-  --cloud-base  "/…/GoogleDrive/…/LIVE_WEB"
+  --cloud-base  "/…/GoogleDrive/…/LIVE_WEB" \
+  --mstudio-user vorname@agentur.de      # your mStudio login (keys: mStudio profile)
+mandos client import                     # the team's clients → your registry, tested
+mandos client setup-key --all            # your key onto every agenturserver lacking it
 ```
 
-See `mandos.yml.example` (local) and `mandos.team.yml.example` (shared). Full schema in
+From then on your connections are yours: `client add/edit/rename/remove` change only
+your `clients.yml`. Re-run `mandos client import` whenever the team file changed — it
+adds new sites, updates the fields the team sets, asks about sites the team dropped and
+never brings back a client you removed (`--include-ignored` does).
+
+See `mandos.yml.example` (local) and `mandos.team.yml.example` (team). Full schema in
 [`docs/schema.md`](docs/schema.md).
+
+### Admins: the team file
+
+`admin: true` (`mandos config init --admin yes`) unlocks `mandos team …` and the GUI's
+*Team-Datei* view:
+
+```sh
+mandos team assign-ids                   # once: give every entry an id (import needs it)
+mandos team add shop --mstudio a-yyw56w@ssh.lashorst.project.host --wp-root /html/shop
+mandos team add acme --ssh acme@agentur.example --wp-root /html/wordpress
+mandos team add --from-local myclient    # publish one of your clients under its id
+mandos team set|unset|rename|remove …    # every write re-checks the file didn't change
+```
+
+## Build from source / release
+
+```sh
+make install            # dev: builds the CLI into /usr/local/bin/mandos (replaces the
+                        # installer's link into mandos.app — reinstall to undo)
+scripts/release.sh      # build + sign + draft GitHub release (--publish: go live)
+```
+
+`release.sh` needs Go, Node, Rust, `gh` and the update key `~/.tauri/mandos.key`
+(+ `.password`) — **back it up**: installed apps only accept updates signed with it.
 
 ## Usage
 
 ```sh
-mandos client list [--json]
+mandos client list [--json] [--ids]
+mandos client import [--dry-run]       # bring in the team's clients (see Setup)
 mandos client get acme                 # all fields
 mandos client get acme ssh             # one field  -> ubuntu@acme-industrial.com
 mandos client add acme                 # guided wizard (see below)
 mandos client edit acme                # the same, with the current values as defaults
 mandos client setup-key acme           # (re)install your SSH key on the server
+mandos client setup-key --all          # … on every server that doesn't know it yet
+mandos client rename acme acme-shop    # the id (and every tool's data) stays
 mandos client remove acme
 
 mandos client find acme.com           # client ID(s) for a domain / name / ssh target
@@ -163,14 +216,15 @@ separate agent skill: a skill only loads when its description matches the reques
 ## GUI
 
 A desktop front-end lives in [`mandos-gui/`](mandos-gui/) (Tauri + React/TS, same style
-as the wpsite GUI) for browsing/editing clients, installing SSH keys and configuring the
-machine — all by shelling out to this CLI. See its [README](mandos-gui/README.md).
+as the wpsite GUI) for browsing/editing clients, importing from the team, installing SSH keys,
+the admins' team-file view and configuring the machine — all by shelling out to this CLI. See its [README](mandos-gui/README.md).
 
 ## Layout
 
 ```
-config/   two-layer local+team config resolution
-client/   client registry (list/get/set/add/remove), comment-preserving edits
+config/   local settings, client registry + team file paths
+client/   the local client registry (ids, rename, tombstones), comment-preserving edits
+team/     the team file: import planning + the admin's safe writes
 remote/   multiplexed SSH + key onboarding
 drive/    Google Drive project-folder resolution + availability
 cmd/mandos/  the CLI
@@ -179,6 +233,7 @@ mandos-gui/  Tauri + React desktop front-end (shells out to the CLI)
 
 ## Env overrides
 
-`MANDOS_CONFIG`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`; `MANDOS_BATCH` (`1`/`0`:
+`MANDOS_CONFIG`, `MANDOS_CLIENTS`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`;
+`MANDOS_NO_UPDATE_CHECK=1` (`mandos version` skips its daily GitHub check); `MANDOS_BATCH` (`1`/`0`:
 force the no-prompt SSH mode on/off), `MANDOS_MUX_DIR` (the control-socket directory —
 keep it short, macOS caps socket paths at 104 bytes).

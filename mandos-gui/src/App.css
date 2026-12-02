@@ -743,3 +743,41 @@ body {
 .terminal-pre::-webkit-scrollbar-thumb:hover {
   background: rgba(0, 0, 0, 0.25);
 }
+
+/* ---- 0.4.0: origin badges, drift, import plan, team table ---- */
+.origin-badge {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  text-transform: uppercase;
+}
+.origin-badge.team { background: oklch(0.45 0.08 250); color: var(--color-white); }
+.origin-badge.local { background: oklch(0.42 0 0); color: var(--text-on-dark-muted); }
+.detail-card-title .origin-badge { margin-left: 10px; vertical-align: middle; }
+.detail-card-title .origin-badge.local { background: var(--color-gray-100); color: var(--text-on-light-muted); }
+.drift-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--color-accent); flex-shrink: 0; margin-left: 6px;
+}
+.warn-card { border-left: 4px solid var(--color-accent); }
+.mono { font-family: var(--font-mono); }
+.small { font-size: 12px; }
+.muted { color: var(--text-on-light-muted); }
+.plan-table { width: 100%; border-collapse: collapse; margin: 8px 0 12px; }
+.plan-table td { padding: 8px 10px; border-bottom: 1px solid var(--color-gray-100); vertical-align: top; font-size: 13px; }
+.plan-table.selectable tr { cursor: pointer; }
+.plan-table.selectable tr:hover td, .plan-table tr.selected td { background: var(--color-off-white); }
+.pill { display: inline-block; white-space: nowrap; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--color-gray-100); }
+.pill-create { background: oklch(0.88 0.08 150); }
+.pill-update { background: oklch(0.88 0.08 250); }
+.pill-clash, .pill-gone, .pill-need-mstudio { background: oklch(0.9 0.09 80); }
+.pill-invalid { background: var(--color-danger-bg); }
+.decision { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.decision label { display: flex; align-items: center; gap: 6px; }
+.field-input.inline { width: auto; min-width: 160px; padding: 4px 8px; }
+.link-btn { background: none; border: none; color: var(--color-accent); cursor: pointer; padding: 0; font: inherit; text-decoration: underline; }
+.update-banner { display: flex; align-items: center; gap: 12px; margin-left: auto; margin-right: 16px; font-size: 13px; }
+.update-banner .btn-primary { padding: 6px 14px; }

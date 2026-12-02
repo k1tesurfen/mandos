@@ -1,7 +1,10 @@
 // Package client is the ACCESS registry: read/list/get + comment-preserving
-// add/edit/remove on the shared `clients:` map (see package config for where that
-// map physically lives). Writes edit the YAML via the node API — like `yq -i` — so
-// human comments in the shared team file survive edits.
+// add/edit/remove on the local `clients:` map (config.ClientsPath). Writes edit the
+// YAML via the node API — like `yq -i` — so human comments survive edits.
+//
+// Every client has an immutable `id` (UUID). Names are local and renamable; the id is
+// what links a client to the team file (`origin: team`) and what tools key their own
+// data by.
 package client
 
 import (
@@ -24,6 +27,8 @@ import (
 // anyway is preserved untouched in Extra, so a round-trip never drops data.
 type Client struct {
 	Name        string         `yaml:"-"`
+	ID          string         `yaml:"id,omitempty"`
+	Origin      string         `yaml:"origin,omitempty"` // "team" = linked to the team file by id
 	SSH         string         `yaml:"ssh,omitempty"`
 	Port        string         `yaml:"port,omitempty"`    // only when not 22
 	WPRoot      string         `yaml:"wp_root,omitempty"` // empty = not a WordPress client
@@ -206,8 +211,14 @@ func GetMap(name string) (map[string]any, error) {
 	return c, nil
 }
 
-// GetField reads one scalar field of a client ("" if the field is absent).
+// GetField reads one scalar field of a client ("" if the field is absent). Asking for
+// the id of a client from before 0.4.0 mints it first.
 func GetField(name, key string) (string, error) {
+	if key == "id" {
+		if err := EnsureIDs(); err != nil {
+			return "", err
+		}
+	}
 	f, err := config.ClientFileRead()
 	if err != nil {
 		return "", err
@@ -230,8 +241,20 @@ func GetField(name, key string) (string, error) {
 	return v.Value, nil
 }
 
-// Set writes one scalar field, creating the client if needed. Comment-preserving.
+// Set writes one scalar field, creating the client (with a fresh id) if needed.
+// Comment-preserving. The id is immutable and `origin` only takes team|local.
 func Set(name, key, value string) error {
+	switch {
+	case key == "id":
+		return fmt.Errorf("the id of a client never changes (rename it instead: mandos client rename)")
+	case key == "origin" && value != OriginTeam && value != OriginLocal:
+		return fmt.Errorf("origin is %q or %q", OriginTeam, OriginLocal)
+	}
+	return set(name, key, value)
+}
+
+// set is Set without the guards (import writes ids and origins).
+func set(name, key, value string) error {
 	f, err := config.ClientFileWrite()
 	if err != nil {
 		return err
@@ -249,11 +272,15 @@ func Set(name, key, value string) error {
 		mapSet(cn, name, cm)
 	}
 	mapSet(cm, key, scalar(value))
+	fillIDs(cn)
 	return writeDoc(f, doc)
 }
 
 // Unset removes one field from a client (no-op if absent). Comment-preserving.
 func Unset(name, key string) error {
+	if key == "id" {
+		return fmt.Errorf("the id of a client never changes")
+	}
 	f, err := config.ClientFileWrite()
 	if err != nil {
 		return err
@@ -267,10 +294,12 @@ func Unset(name, key string) error {
 		return nil
 	}
 	mapDelete(cm, key)
+	fillIDs(cn)
 	return writeDoc(f, doc)
 }
 
-// Remove deletes a client entirely. Comment-preserving.
+// Remove deletes a client entirely. Comment-preserving. A team-linked client leaves a
+// tombstone (its id in `ignored_team_ids:`) so the next import doesn't bring it back.
 func Remove(name string) error {
 	f, err := config.ClientFileWrite()
 	if err != nil {
@@ -280,9 +309,14 @@ func Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	if cn == nil || !mapDelete(cn, name) {
+	cm := mapGet(cn, name)
+	if cm == nil {
 		return fmt.Errorf("client %q not found", name)
 	}
+	if scalarOf(cm, "origin") == OriginTeam && scalarOf(cm, "id") != "" {
+		addIgnored(topMapping(doc, true), scalarOf(cm, "id"))
+	}
+	mapDelete(cn, name)
 	return writeDoc(f, doc)
 }
 
@@ -303,6 +337,12 @@ func clientsMapping(path string, create bool) (*yaml.Node, *yaml.Node, error) {
 		return doc, nil, nil
 	}
 	cn := mapGet(top, "clients")
+	if cn != nil && cn.Kind != yaml.MappingNode { // `clients:` with nothing under it
+		if !create {
+			return doc, nil, nil
+		}
+		cn = nil
+	}
 	if cn == nil {
 		if !create {
 			return doc, nil, nil
