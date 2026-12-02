@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -98,6 +99,85 @@ func Get(name string) (*Client, error) {
 	}
 	c.Name = name
 	return &c, nil
+}
+
+// All returns every client, typed, in the order they appear in the file.
+func All() ([]Client, error) {
+	names, err := List()
+	if err != nil || len(names) == 0 {
+		return []Client{}, err
+	}
+	f, err := config.ClientFileRead()
+	if err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return nil, err
+	}
+	var reg struct {
+		Clients map[string]Client `yaml:"clients"`
+	}
+	if err := yaml.Unmarshal(b, &reg); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", f, err)
+	}
+	out := make([]Client, 0, len(names))
+	for _, n := range names {
+		c := reg.Clients[n]
+		c.Name = n
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// Find returns the clients whose name, domain, cloud_folder or ssh target contains
+// text — case-insensitive, and forgiving about how a domain is written
+// ("https://www.Muster-GmbH.de/kontakt" looks for "muster-gmbh.de"). Exact hits (the
+// name, or the domain / folder itself) come first, then registry order.
+func Find(text string) ([]Client, error) {
+	needle := normHost(text)
+	if needle == "" {
+		return nil, fmt.Errorf("nothing to search for")
+	}
+	all, err := All()
+	if err != nil {
+		return nil, err
+	}
+	var exact, partial []Client
+	for _, c := range all {
+		fields := []string{strings.ToLower(c.Name), normHost(c.Domain), normHost(c.CloudFolder), strings.ToLower(c.SSH)}
+		hit, isExact := false, false
+		for i, f := range fields {
+			if f == "" || !strings.Contains(f, needle) {
+				continue
+			}
+			hit = true
+			if f == needle && i < 3 { // name/domain/folder; an ssh target is never "the" answer
+				isExact = true
+			}
+		}
+		switch {
+		case isExact:
+			exact = append(exact, c)
+		case hit:
+			partial = append(partial, c)
+		}
+	}
+	return append(exact, partial...), nil
+}
+
+// normHost lower-cases s and strips what people paste around a domain: a scheme, a
+// leading "www.", a path/query, surrounding space and a trailing dot.
+func normHost(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s = s[:i]
+	}
+	s = strings.TrimPrefix(s, "www.")
+	return strings.TrimSuffix(s, ".")
 }
 
 // GetMap returns one client as a generic map (for JSON output / arbitrary fields).

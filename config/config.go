@@ -150,3 +150,18 @@ func CloudBase() (string, error) {
 	}
 	return ExpandTilde(l.CloudBase), nil
 }
+
+// Configured reports whether this machine has been set up: a local config file exists,
+// or the registry is pointed at by MANDOS_TEAM_CONFIG. (A solo setup keeping clients in
+// the local file counts — the file exists.)
+func Configured() bool {
+	if os.Getenv("MANDOS_TEAM_CONFIG") != "" {
+		return true
+	}
+	_, err := os.Stat(LocalPath())
+	return err == nil
+}
+
+// SetupHint is the one line that tells a user (or an agent) what to do on a machine
+// that isn't set up yet.
+const SetupHint = "not set up on this machine — run: mandos config init --team-config <…/01_Global/mandos/mandos.team.yml> --cloud-base <Drive projects root>"

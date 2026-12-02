@@ -131,9 +131,20 @@ flags you pass" merge behavior.
   `--help` is a literal value (`client set acme note --help`) and everything after
   `ssh <name>` goes to the server.
 - **`--json` output shape** (wpsite parses the plain line-based output, not `--json`).
+  `client list --json` became a list of objects with the access fields in 0.3.0 (it was
+  a list of names); the mandos GUI uses only `client get --json`.
 - **The `askpass` internal subcommand** (SSH_ASKPASS bridge; undocumented, not consumed).
 - **`ssh <name> -- <cmd>`** exists but wpsite does **not** route through it (it runs its
   own SSH connection layer). Changing it won't affect wpsite today.
+  Since 0.3.0 it leaves the shared connection open (ControlPersist, per-user socket dir)
+  instead of closing it on exit, and runs with `BatchMode=yes` when stdin isn't a
+  terminal.
+- **The agent-facing commands added in 0.3.0** — `wp`, `client find`, `mux status|close`,
+  `help agents` — are additive and not consumed by wpsite. Agents rely on them (see
+  `mandos help agents`), so change them deliberately, but they aren't frozen here.
+  `client find` prints names one per line and exits 1 on no match.
+- **Hints on stderr** (`→ mandos client setup-key <name>`, "not set up on this machine —
+  run: mandos config init …") — wording is free; they never touch stdout or exit codes.
 - **Internal implementation, config file layout, `version` string, added NEW commands or
   NEW optional flags** (additive changes are safe).
 

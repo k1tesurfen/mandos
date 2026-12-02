@@ -50,16 +50,7 @@ func interactive() bool {
 
 // stdinIsTerminal: stdin is a character device that isn't /dev/null (which is one too —
 // a script running `mandos client add … </dev/null` must never get a prompt).
-func stdinIsTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		return false
-	}
-	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, null) {
-		return false
-	}
-	return true
-}
+func stdinIsTerminal() bool { return remote.StdinIsTerminal() }
 
 // hasFlag reports whether args contain the flag --<name> / -<name> (with or without
 // =value). Only arguments that START with a dash count — a client may be named "ssh".

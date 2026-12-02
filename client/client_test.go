@@ -218,3 +218,56 @@ func TestSetOnEmptyFlowMapWritesBlockStyle(t *testing.T) {
 		t.Errorf("flow style leaked:\n%s", b)
 	}
 }
+
+func TestFind(t *testing.T) {
+	teamFile(t, `clients:
+  muster-gmbh-shop:
+    ssh: p1@ssh.mittwald.de
+    domain: shop.muster-gmbh.de
+  muster-gmbh:
+    ssh: p2@ssh.mittwald.de
+    domain: www.muster-gmbh.de
+  acme:
+    ssh: ubuntu@acme.example
+    cloud_folder: Acme.com
+`)
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"muster-gmbh.de", "muster-gmbh muster-gmbh-shop"}, // exact domain first
+		{"https://www.Muster-GmbH.de/kontakt", "muster-gmbh muster-gmbh-shop"},
+		{"muster-gmbh", "muster-gmbh muster-gmbh-shop"}, // exact name first
+		{"acme.com", "acme"},                         // via cloud_folder
+		{"ubuntu@acme", "acme"},                      // via ssh
+		{"mittwald", "muster-gmbh-shop muster-gmbh"}, // partial only: registry order
+		{"nothing-here", ""},
+	}
+	for _, c := range cases {
+		found, err := Find(c.text)
+		if err != nil {
+			t.Fatalf("Find(%q): %v", c.text, err)
+		}
+		var names []string
+		for _, f := range found {
+			names = append(names, f.Name)
+		}
+		if got := strings.Join(names, " "); got != c.want {
+			t.Errorf("Find(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+	if _, err := Find("  "); err == nil {
+		t.Error("Find of blank text should be an error")
+	}
+}
+
+func TestAllKeepsOrderAndFields(t *testing.T) {
+	teamFile(t, "clients:\n  zed:\n    ssh: u@z\n    port: \"2222\"\n  alpha:\n    ssh: u@a\n    wp_root: /a\n")
+	all, err := All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 || all[0].Name != "zed" || all[0].Port != "2222" || all[1].WPRoot != "/a" {
+		t.Errorf("All() = %+v", all)
+	}
+}

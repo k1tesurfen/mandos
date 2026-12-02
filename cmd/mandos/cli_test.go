@@ -53,6 +53,12 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) run(t *testing.T, args ...string) result {
 	t.Helper()
+	return w.runEnv(t, nil, args...)
+}
+
+// runEnv is run with extra environment (later entries win).
+func (w *world) runEnv(t *testing.T, env []string, args ...string) result {
+	t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"--"}, args...)...)
 	cmd.Env = append(os.Environ(),
 		"MANDOS_CLI_TEST=1",
@@ -60,6 +66,7 @@ func (w *world) run(t *testing.T, args ...string) result {
 		"MANDOS_TEAM_CONFIG="+w.team,
 		"MANDOS_CLOUD_BASE="+w.cloud,
 	)
+	cmd.Env = append(cmd.Env, env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -86,8 +93,9 @@ func TestHelpEverywhere(t *testing.T) {
 		{"client", "unset", "--help"}, {"client", "add", "--help"}, {"client", "add", "acme2", "--help"},
 		{"client", "remove", "--help"}, {"client", "rm", "--help"},
 		{"client", "setup-key", "--help"}, {"client", "setup-key", "acme", "--help"},
-		{"client", "has", "--help"},
-		{"ssh", "--help"},
+		{"client", "has", "--help"}, {"client", "find", "--help"},
+		{"ssh", "--help"}, {"wp", "--help"}, {"wp", "-h"}, {"help", "wp"}, {"help", "agents"},
+		{"mux", "--help"}, {"mux", "status", "--help"}, {"mux", "close", "-h"},
 		{"cloud", "--help"}, {"cloud", "base", "--help"}, {"cloud", "path", "--help"}, {"cloud", "available", "-h"},
 		{"config", "--help"}, {"config", "path", "--help"}, {"config", "get", "--help"},
 		{"config", "init", "--help"}, {"config", "init", "-h"},
@@ -212,6 +220,193 @@ func TestClientAddAcceptsAccessFieldsOnly(t *testing.T) {
 	}
 	if g := w.run(t, "client", "get", "newco"); !strings.Contains(g.stdout, "domain: n.de") || !strings.Contains(g.stdout, "ssh: u@n") {
 		t.Errorf("client get newco = %q", g.stdout)
+	}
+}
+
+// --- agent-facing commands (docs/TASKS-agent-readiness.md) -----------------------------
+
+func TestClientFind(t *testing.T) {
+	w := newWorld(t)
+	w.run(t, "client", "set", "acme", "domain", "www.acme.de")
+	for _, q := range []string{"acme.de", "https://www.ACME.de/kontakt", "acme", "u@acme"} {
+		if r := w.run(t, "client", "find", q); r.code != 0 || r.stdout != "acme\n" {
+			t.Errorf("client find %q = %q (exit %d, %s)", q, r.stdout, r.code, r.stderr)
+		}
+	}
+	if r := w.run(t, "client", "find", "ghost.de"); r.code != 1 || r.stdout != "" || r.stderr == "" {
+		t.Errorf("no match: exit %d, stdout %q, stderr %q — want exit 1, empty stdout", r.code, r.stdout, r.stderr)
+	}
+	if r := w.run(t, "client", "find", "acme.de", "--json"); r.code != 0 || !strings.Contains(r.stdout, `"wp_root": "/var/www/acme"`) {
+		t.Errorf("client find --json = %q", r.stdout)
+	}
+}
+
+// list without --json is the contract (names, one per line); --json carries the access
+// fields an agent needs to pick a client.
+func TestClientListJSONHasAccessFields(t *testing.T) {
+	w := newWorld(t)
+	if r := w.run(t, "client", "list"); r.stdout != "acme\n" {
+		t.Errorf("client list = %q", r.stdout)
+	}
+	r := w.run(t, "client", "list", "--json")
+	for _, want := range []string{`"name": "acme"`, `"ssh": "u@acme.example"`, `"wp_root": "/var/www/acme"`} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("client list --json lacks %s:\n%s", want, r.stdout)
+		}
+	}
+}
+
+// fakeRemoteSSH logs each argument on its own line (between "--- call" markers) and
+// plays the server: FAKE_SSH=denied refuses the key; otherwise it prints "remote-out"
+// and exits FAKE_EXIT.
+const fakeRemoteSSH = `#!/bin/sh
+{ echo "--- call"; for a in "$@"; do echo "$a"; done; } >> "$FAKE_LOG"
+case "$*" in *" -O "*) exit 0 ;; esac
+if [ "$FAKE_SSH" = denied ]; then echo "u@acme.example: Permission denied (publickey)." >&2; exit 255; fi
+echo remote-out
+exit "${FAKE_EXIT:-0}"
+`
+
+func (w *world) fakeSSH(t *testing.T) (env []string, log string) {
+	t.Helper()
+	bin := filepath.Join(w.dir, "bin")
+	os.MkdirAll(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "ssh"), []byte(fakeRemoteSSH), 0o755)
+	log = filepath.Join(w.dir, "ssh.log")
+	mux := filepath.Join("/tmp", "mandos-clitest-"+filepath.Base(w.dir))
+	t.Cleanup(func() { os.RemoveAll(mux) })
+	return []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FAKE_LOG=" + log, "MANDOS_MUX_DIR=" + mux,
+	}, log
+}
+
+func readCalls(t *testing.T, log string) [][]string {
+	t.Helper()
+	b, _ := os.ReadFile(log)
+	var calls [][]string
+	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		if line == "--- call" {
+			calls = append(calls, nil)
+		} else if len(calls) > 0 {
+			calls[len(calls)-1] = append(calls[len(calls)-1], line)
+		}
+	}
+	return calls
+}
+
+func TestWPRunsWPCLIInWPRoot(t *testing.T) {
+	w := newWorld(t)
+	env, log := w.fakeSSH(t)
+	r := w.runEnv(t, env, "wp", "acme", "--", "search-replace", "old url", "it's", "--format=json")
+	if r.code != 0 || r.stdout != "remote-out\n" {
+		t.Fatalf("mandos wp: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+	calls := readCalls(t, log)
+	if len(calls) != 1 {
+		t.Fatalf("want exactly one ssh call (no -O exit afterwards: the connection stays for the next call), got %q", calls)
+	}
+	c := calls[0]
+	want := `wp --path=/var/www/acme search-replace 'old url' 'it'\''s' --format=json`
+	if c[len(c)-1] != want || c[len(c)-2] != "u@acme.example" {
+		t.Errorf("ssh args end %q, want target + %q", c[len(c)-2:], want)
+	}
+	joined := strings.Join(c, " ")
+	for _, o := range []string{"ControlMaster=auto", "ControlPersist=", "BatchMode=yes"} {
+		if !strings.Contains(joined, o) {
+			t.Errorf("ssh call lacks %s (stdin isn't a terminal): %q", o, c)
+		}
+	}
+
+	// The remote exit code comes back unchanged.
+	if r := w.runEnv(t, append(env, "FAKE_EXIT=3"), "wp", "acme", "option", "get", "home"); r.code != 3 {
+		t.Errorf("exit code = %d, want 3 (wp's)", r.code)
+	}
+	// MANDOS_BATCH=0 turns the no-prompt mode off.
+	os.Remove(log)
+	w.runEnv(t, append(env, "MANDOS_BATCH=0"), "wp", "acme", "option", "get", "home")
+	if c := readCalls(t, log); len(c) != 1 || strings.Contains(strings.Join(c[0], " "), "BatchMode") {
+		t.Errorf("MANDOS_BATCH=0 still batch: %q", c)
+	}
+}
+
+func TestWPRefusesAndDry(t *testing.T) {
+	w := newWorld(t)
+	env, log := w.fakeSSH(t)
+	w.run(t, "client", "set", "plain", "ssh", "u@plain")
+	if r := w.runEnv(t, env, "wp", "plain", "--", "option", "get", "home"); r.code != 1 || !strings.Contains(r.stderr, `client "plain" has no wp_root (not a WordPress site?)`) {
+		t.Errorf("no wp_root: exit %d, stderr %q", r.code, r.stderr)
+	}
+	if r := w.runEnv(t, env, "wp", "ghost", "--", "option", "get", "home"); r.code != 1 || r.stdout != "" {
+		t.Errorf("unknown client: exit %d, stdout %q", r.code, r.stdout)
+	}
+	for _, args := range [][]string{
+		{"wp", "--dry", "acme", "--", "option", "get", "a b"},
+		{"wp", "acme", "--dry", "--", "option", "get", "a b"},
+	} {
+		r := w.runEnv(t, env, args...)
+		if r.code != 0 || r.stdout != "" || !strings.Contains(r.stderr, `wp --path=/var/www/acme option get 'a b'`) {
+			t.Errorf("mandos %s: exit %d, stdout %q, stderr %q", strings.Join(args, " "), r.code, r.stdout, r.stderr)
+		}
+	}
+	if _, err := os.Stat(log); err == nil {
+		t.Errorf("refused / --dry calls ran ssh: %q", readCalls(t, log))
+	}
+	if r := w.runEnv(t, env, "wp", "acme", "--bogus", "--", "x"); r.code != 1 {
+		t.Errorf("unknown mandos option before --: exit %d", r.code)
+	}
+}
+
+func TestSSHAuthFailureHint(t *testing.T) {
+	w := newWorld(t)
+	env, _ := w.fakeSSH(t)
+	for _, cmd := range [][]string{{"ssh", "acme", "--", "true"}, {"wp", "acme", "--", "option", "get", "home"}} {
+		r := w.runEnv(t, append(env, "FAKE_SSH=denied"), cmd...)
+		if r.code != 255 || !strings.Contains(r.stderr, "→ mandos client setup-key acme") || !strings.Contains(r.stderr, "ssh-add --apple-use-keychain") {
+			t.Errorf("mandos %s: exit %d, stderr %q — want 255 + setup-key and ssh-add hints", strings.Join(cmd, " "), r.code, r.stderr)
+		}
+		if r.stdout != "" {
+			t.Errorf("hint leaked to stdout: %q", r.stdout)
+		}
+	}
+}
+
+func TestMuxCommands(t *testing.T) {
+	w := newWorld(t)
+	env, log := w.fakeSSH(t)
+	if r := w.runEnv(t, env, "mux", "status", "acme"); r.code != 0 || r.stdout != "open\n" {
+		t.Errorf("mux status (fake master answers): exit %d, %q", r.code, r.stdout)
+	}
+	if r := w.runEnv(t, env, "mux", "close", "acme"); r.code != 0 {
+		t.Errorf("mux close acme: exit %d, %s", r.code, r.stderr)
+	}
+	calls := readCalls(t, log)
+	if len(calls) != 2 || !strings.Contains(strings.Join(calls[1], " "), "-O exit") {
+		t.Errorf("calls = %q", calls)
+	}
+	if r := w.runEnv(t, env, "mux", "close"); r.code != 0 {
+		t.Errorf("mux close (all): exit %d, %s", r.code, r.stderr)
+	}
+}
+
+// An unconfigured machine says what to do — on stderr only, and never for the
+// "is it configured?" probes whose empty answer is the contract.
+func TestSetupHintWhenUnconfigured(t *testing.T) {
+	w := newWorld(t)
+	env := []string{"MANDOS_TEAM_CONFIG=", "MANDOS_CONFIG=" + filepath.Join(w.dir, "absent.yml")}
+	r := w.runEnv(t, env, "client", "get", "acme", "ssh")
+	if r.code != 1 || r.stdout != "" || !strings.Contains(r.stderr, "run: mandos config init --team-config") {
+		t.Errorf("unconfigured client get: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{{"cloud", "base"}, {"config", "get", "team-config"}} {
+		if r := w.runEnv(t, env, args...); r.code != 0 || strings.TrimSpace(r.stdout) != "" || r.stderr != "" {
+			t.Errorf("mandos %s unconfigured: exit %d, stdout %q, stderr %q — want silent empty + 0",
+				strings.Join(args, " "), r.code, r.stdout, r.stderr)
+		}
+	}
+	// Configured → no hint.
+	if r := w.run(t, "client", "list"); r.stderr != "" {
+		t.Errorf("configured machine got stderr %q", r.stderr)
 	}
 }
 

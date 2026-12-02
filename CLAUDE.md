@@ -49,6 +49,18 @@ If a guaranteed behavior genuinely must change, that is a breaking change: updat
 `docs/CLI-CONTRACT.md`, and update every consumer in the same change set (grep the
 wpsite repo for `MANDOS_BIN` and `/usr/local/bin/mandos`).
 
+## Agent-facing commands (`mandos help agents`)
+
+`wp`, `client find`, `mux` and the `help agents` text exist for AI agents that *use*
+mandos (Claude Code on colleagues' machines). Rules: `mandos ssh|wp` never close the
+shared connection (per-user `/tmp/mandos-ssh-<uid>/`, ControlPersist) and never prompt
+without a terminal on stdin (BatchMode; `remote.StdinIsTerminal`); `mandos wp` quotes
+each argument with `remote.Quote` and leaves stdout/exit code to WP-CLI; anything that
+may wait for a password (`remote.runPrompting`) forces the askpass dialog without a
+terminal and gives up after `remote.PromptTimeout`. Hints go to stderr only. `help agents`
+is the agents' only full guide — the CLAUDE.md snippet in it and the README just points
+there, so keep the snippet minimal (existence + rules) and identical in both places.
+
 ## The client wizards (`cmd/mandos/wizard.go`)
 
 `mandos client add [<name>]` without `--ssh` on a terminal, and `mandos client edit

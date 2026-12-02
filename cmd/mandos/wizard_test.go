@@ -75,6 +75,7 @@ func newWizWorld(t *testing.T) *wizWorld {
 		os.WriteFile(filepath.Join(w.home, ".ssh", k+".pub"), []byte("ssh-ed25519 AAAA "+k+"@mac"), 0o644)
 	}
 	os.WriteFile(filepath.Join(w.home, ".ssh", "lonely.pub"), []byte("ssh-rsa BBBB lonely"), 0o644)
+	t.Cleanup(func() { os.RemoveAll(filepath.Join("/tmp", "mandos-wiztest-"+filepath.Base(w.dir))) })
 	w.cloud = filepath.Join(w.dir, "drive")
 	for _, f := range []string{"site-a.de", "site-b.com", "other-project"} {
 		os.MkdirAll(filepath.Join(w.cloud, f), 0o755)
@@ -94,6 +95,7 @@ func (w *wizWorld) wiz(t *testing.T, stdin string, args ...string) result {
 		"HOME="+w.home,
 		"PATH="+w.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"FAKE_STATE="+w.state, "FAKE_OPEN_PORT="+w.openPort,
+		"MANDOS_MUX_DIR="+filepath.Join("/tmp", "mandos-wiztest-"+filepath.Base(w.dir)),
 	)
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errb bytes.Buffer

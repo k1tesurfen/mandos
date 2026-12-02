@@ -1,15 +1,19 @@
 package remote
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // NOTE: Run/Output/SetupKey shell out to `ssh`/`ssh-copy-id` and need a real server,
-// so they aren't unit-tested here. FindPubKey and the control-socket dir lifecycle are.
+// so they aren't unit-tested here (cmd/mandos tests drive them against a fake ssh).
+// FindPubKey, quoting, failure classification and the control-socket dir are.
 
 func TestFindPubKeyIdentity(t *testing.T) {
 	// An identity without a .pub suffix → append .pub.
@@ -104,13 +108,33 @@ func TestAskpassSetup(t *testing.T) {
 	}
 }
 
+// The control dir is per USER and stable across runs (not per process), so the next
+// mandos ssh|wp finds the master the previous one left open.
+func TestControlDirIsStablePerUser(t *testing.T) {
+	t.Setenv("MANDOS_MUX_DIR", "")
+	want := fmt.Sprintf("/tmp/mandos-ssh-%d", os.Getuid())
+	if got := controlDir(); got != want {
+		t.Errorf("controlDir() = %q, want %q", got, want)
+	}
+	// macOS caps a socket path at 104 bytes: dir + "/" + %C (40 hex chars).
+	if n := len(want) + 1 + 40; n >= 104 {
+		t.Errorf("socket path would be %d bytes", n)
+	}
+}
+
 func TestMuxDirLifecycle(t *testing.T) {
-	// Mirrors remote.controlDir()'s path formula (it's unexported).
-	dir := fmt.Sprintf("/tmp/mandos-ssh.%d", os.Getpid())
+	dir := fmt.Sprintf("/tmp/mandos-mux-test-%d", os.Getpid())
+	t.Setenv("MANDOS_MUX_DIR", dir)
 	os.RemoveAll(dir)
+	defer os.RemoveAll(dir)
 
 	if err := SetupMux(); err != nil {
 		t.Fatalf("SetupMux: %v", err)
+	}
+	// A second run reuses the same dir (and re-tightens loosened perms).
+	os.Chmod(dir, 0o755)
+	if err := SetupMux(); err != nil {
+		t.Fatalf("SetupMux again: %v", err)
 	}
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {
@@ -124,6 +148,89 @@ func TestMuxDirLifecycle(t *testing.T) {
 	CloseMux()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("control dir not removed by CloseMux (err=%v)", err)
+	}
+}
+
+// Something that isn't our directory at the path (here: a symlink) is refused.
+func TestMuxDirRefusesSymlink(t *testing.T) {
+	dir := fmt.Sprintf("/tmp/mandos-mux-test-%d-link", os.Getpid())
+	t.Setenv("MANDOS_MUX_DIR", dir)
+	os.RemoveAll(dir)
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(dir)
+	if err := SetupMux(); err == nil {
+		t.Error("SetupMux accepted a symlink as the control dir")
+	}
+}
+
+func TestQuote(t *testing.T) {
+	got := Quote("wp", "--path=/html/my site", "search-replace", "old url", "it's", "$HOME", "--format=json", "")
+	want := `wp '--path=/html/my site' search-replace 'old url' 'it'\''s' '$HOME' --format=json ''`
+	if got != want {
+		t.Errorf("Quote = %s\nwant    %s", got, want)
+	}
+}
+
+func TestClassify(t *testing.T) {
+	cases := map[string]Failure{
+		"u@h: Permission denied (publickey).":                            FailAuth,
+		"Received disconnect: Too many authentication failures":          FailAuth,
+		"Host key verification failed.":                                  FailHostKey,
+		"@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @":           FailHostKey,
+		"ssh: connect to host h port 22: Connection refused":             FailOther,
+		"ssh: Could not resolve hostname h: nodename nor servname known": FailOther,
+	}
+	for msg, want := range cases {
+		if got := Classify(msg); got != want {
+			t.Errorf("Classify(%q) = %v, want %v", msg, got, want)
+		}
+	}
+}
+
+// withPipeStdin makes stdin a pipe — "no terminal", as under an agent or a GUI.
+func withPipeStdin(t *testing.T) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; r.Close(); w.Close() })
+}
+
+// Without a terminal the password prompt must be the dialog (forced: the process may
+// still have a controlling tty that ssh would open and wait on) …
+func TestAskpassForcedWithoutTerminal(t *testing.T) {
+	withPipeStdin(t)
+	env, cleanup := askpassSetup()
+	defer cleanup()
+	if !strings.Contains(strings.Join(env, " "), "SSH_ASKPASS_REQUIRE=force") {
+		t.Errorf("env %v lacks SSH_ASKPASS_REQUIRE=force", env)
+	}
+}
+
+// … and an unanswered dialog must not hang forever: the command and its children are
+// killed after PromptTimeout.
+func TestRunPromptingTimesOut(t *testing.T) {
+	withPipeStdin(t)
+	old := PromptTimeout
+	PromptTimeout = 300 * time.Millisecond
+	defer func() { PromptTimeout = old }()
+
+	start := time.Now()
+	// The child sleeps in a grandchild, like ssh-copy-id → ssh → askpass.
+	err := runPrompting(exec.Command("sh", "-c", "sleep 30 & wait"))
+	if !errors.Is(err, ErrPromptTimeout) {
+		t.Fatalf("err = %v, want ErrPromptTimeout", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if err := runPrompting(exec.Command("true")); err != nil {
+		t.Errorf("a quick command failed: %v", err)
 	}
 }
 

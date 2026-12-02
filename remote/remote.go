@@ -9,6 +9,7 @@ package remote
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -16,33 +17,56 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // controlDir holds the ControlMaster sockets. Kept under /tmp (not $TMPDIR) because
 // the socket path has a hard 104-byte limit on macOS and $TMPDIR is too long once the
-// %C hash is appended. Namespaced by PID so concurrent runs don't collide.
+// %C hash (40 hex chars) is appended. One directory PER USER, stable across runs, so a
+// master opened by one `mandos ssh`/`mandos wp` is reused by the next one (an agent runs
+// every command as a new process) until ControlPersist expires. MANDOS_MUX_DIR
+// overrides it (tests; keep it short).
 func controlDir() string {
-	return fmt.Sprintf("/tmp/mandos-ssh.%d", os.Getpid())
+	if d := os.Getenv("MANDOS_MUX_DIR"); d != "" {
+		return d
+	}
+	return fmt.Sprintf("/tmp/mandos-ssh-%d", os.Getuid())
 }
+
+// controlPersist is how long an idle master stays open after its last session.
+const controlPersist = "120"
 
 func muxArgs() []string {
 	return []string{
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=" + controlDir() + "/%C",
-		"-o", "ControlPersist=120",
+		"-o", "ControlPersist=" + controlPersist,
 	}
 }
 
-// SetupMux ensures the control-socket directory exists (0700).
+// SetupMux ensures the control-socket directory exists, belongs to us and is 0700.
+// /tmp is shared: a directory someone else created (or a symlink) at our path is
+// refused rather than used — whoever owns it could hijack our sessions.
 func SetupMux() error {
 	d := controlDir()
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory — remove it (SSH connection sharing needs it)", d)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s belongs to another user — refusing to share SSH connections through it", d)
+	}
 	return os.Chmod(d, 0o700)
 }
 
-// CloseMux closes any open master connections and removes the control dir.
+// CloseMux closes every open master connection of this user and removes the control dir.
 func CloseMux() {
 	d := controlDir()
 	entries, err := os.ReadDir(d)
@@ -56,21 +80,136 @@ func CloseMux() {
 	_ = os.RemoveAll(d)
 }
 
-// Run executes `ssh <target> <args...>` with multiplexing, wired to the current
-// process's stdin/stdout/stderr. Returns the ssh exit error (an *exec.ExitError,
-// whose ExitCode() the caller can propagate).
-func Run(target, port string, args ...string) error {
+// muxCtl sends a control command ("check", "exit") to the master for target/port.
+func muxCtl(target, port, op string) error {
+	a := []string{"-o", "ControlPath=" + controlDir() + "/%C", "-O", op}
+	a = append(a, portOpts(port)...)
+	a = append(a, target)
+	c := exec.Command("ssh", a...)
+	c.Stdin = nil
+	return c.Run() // ssh's "Master running"/"Exit request sent" chatter is dropped
+}
+
+// MasterRunning reports whether a shared connection to target/port is open.
+func MasterRunning(target, port string) bool { return muxCtl(target, port, "check") == nil }
+
+// CloseMaster closes the shared connection to target/port, if one is open.
+func CloseMaster(target, port string) error { return muxCtl(target, port, "exit") }
+
+// ExecOpts tune Exec.
+type ExecOpts struct {
+	// Batch: never prompt (BatchMode=yes) and accept a first-seen host key (as the
+	// onboarding probe does). For callers without a terminal — an agent, a script —
+	// where a passphrase/password prompt would hang instead of failing.
+	Batch bool
+	// TTY: force a remote pseudo-terminal (-t), for interactive remote commands.
+	TTY bool
+}
+
+// Exec runs `ssh <target> <args...>` over the shared connection, wired to this
+// process's stdin/stdout/stderr, and returns ssh's exit code (the remote command's, or
+// 255 for ssh's own failures) plus the tail of what went to stderr, so the caller can
+// explain an auth failure. The master is NOT closed afterwards: the next call reuses it.
+// err is non-nil only when ssh couldn't be started at all.
+func Exec(target, port string, o ExecOpts, args ...string) (code int, stderrTail string, err error) {
 	if err := SetupMux(); err != nil {
-		return err
+		return 0, "", err
 	}
-	a := append(muxArgs(), portOpts(port)...)
+	a := append(muxArgs(), "-o", "ConnectTimeout=15")
+	if o.Batch {
+		a = append(a, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+	}
+	if o.TTY {
+		a = append(a, "-t")
+	}
+	a = append(a, portOpts(port)...)
 	a = append(a, target)
 	a = append(a, args...)
 	cmd := exec.Command("ssh", a...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	tail := &tailBuffer{max: 4096}
+	cmd.Stdin, cmd.Stdout = os.Stdin, os.Stdout
+	cmd.Stderr = io.MultiWriter(os.Stderr, tail)
+	err = cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, tail.String(), nil
+	case errors.As(err, &ee):
+		return ee.ExitCode(), tail.String(), nil
+	}
+	return 0, tail.String(), err
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = t.b[len(t.b)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
+
+// Failure classifies why ssh itself failed (exit 255), from its stderr.
+type Failure int
+
+const (
+	FailOther   Failure = iota // anything else (unreachable, timeout, …)
+	FailAuth                   // the server refused our key / we had none to offer
+	FailHostKey                // host key unknown or CHANGED — needs a human
+)
+
+// Classify looks at ssh's stderr after an exit 255.
+func Classify(stderr string) Failure {
+	switch {
+	case strings.Contains(stderr, "Host key verification failed"),
+		strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED"):
+		return FailHostKey
+	case strings.Contains(stderr, "Permission denied"),
+		strings.Contains(stderr, "Too many authentication failures"),
+		strings.Contains(stderr, "Connection closed by authenticating user"),
+		strings.Contains(stderr, "Authentication failed"):
+		return FailAuth
+	}
+	return FailOther
+}
+
+// Quote joins args into one remote command line, each argument single-quoted for the
+// remote POSIX shell — so `wp search-replace 'old url' 'new url'` arrives as four words
+// no matter what's in them. (ssh itself just joins its arguments with spaces.)
+func Quote(args ...string) string {
+	q := make([]string, len(args))
+	for i, a := range args {
+		if safeWord.MatchString(a) {
+			q[i] = a
+		} else {
+			q[i] = shQuote(a)
+		}
+	}
+	return strings.Join(q, " ")
+}
+
+// safeWord: characters a POSIX shell takes literally, so no quotes are needed (keeps
+// the remote command readable in --dry output).
+var safeWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// StdinIsTerminal: stdin is a character device that isn't /dev/null (which is one too —
+// a script running `mandos … </dev/null` must never get a prompt).
+func StdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(fi, null) {
+		return false
+	}
+	return true
 }
 
 // Output runs a remote command and returns its stdout (stderr passes through).
@@ -146,7 +285,7 @@ func SetupKey(target, port, identity string) error {
 		c := exec.Command("ssh-copy-id", a...)
 		c.Env = append(os.Environ(), apEnv...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return c.Run()
+		return runPrompting(c)
 	}
 
 	// macOS fallback: append the public key over a normal ssh session.
@@ -166,7 +305,7 @@ func SetupKey(target, port, identity string) error {
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin = strings.NewReader(string(data))
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
-	return c.Run()
+	return runPrompting(c)
 }
 
 // askpassSetup writes a tiny wrapper script that execs `mandos askpass` and returns the
@@ -177,6 +316,10 @@ func SetupKey(target, port, identity string) error {
 // (`mandos askpass`) — instead of the unreachable /dev/tty. When run FROM a terminal, ssh
 // still prompts on the terminal: SSH_ASKPASS is only consulted when no tty is present, and
 // we deliberately do NOT set SSH_ASKPASS_REQUIRE=force. So plain CLI use is unchanged.
+//
+// Without a terminal on stdin (a GUI, or an agent like Claude Code — whose process may
+// still have a controlling terminal that ssh would open and silently wait on) we DO set
+// SSH_ASKPASS_REQUIRE=force (OpenSSH ≥ 8.4), so the prompt is always the dialog.
 //
 // The dialog logic lives in this same binary, so nothing extra ships — the wrapper is a
 // 2-line temp file. cleanup removes it; call it after the ssh command finishes. On any
@@ -212,7 +355,42 @@ func askpassSetup() (env []string, cleanup func()) {
 	if os.Getenv("DISPLAY") == "" {
 		env = append(env, "DISPLAY=:0")
 	}
+	if !StdinIsTerminal() {
+		env = append(env, "SSH_ASKPASS_REQUIRE=force")
+	}
 	return env, cleanup
+}
+
+// PromptTimeout is how long a command that may wait for a password dialog runs
+// without a terminal before mandos gives up (nobody is at the dialog).
+// (A variable so tests can shorten it.)
+var PromptTimeout = 120 * time.Second
+
+// ErrPromptTimeout: nobody answered the password dialog within PromptTimeout.
+var ErrPromptTimeout = errors.New("gave up waiting for the password (nobody answered the dialog)")
+
+// runPrompting runs a command that may ask for a password. On a terminal it runs as
+// is (the user is there). Without one the prompt is a dialog (see askpassSetup) that
+// may go unanswered — the command and everything it started (ssh, the dialog) is
+// killed after PromptTimeout instead of hanging forever.
+func runPrompting(c *exec.Cmd) error {
+	if StdinIsTerminal() {
+		return c.Run()
+	}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(PromptTimeout):
+		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+		<-done
+		return ErrPromptTimeout
+	}
 }
 
 // shQuote single-quotes s for safe interpolation into a /bin/sh script.
@@ -251,7 +429,7 @@ func ensureLocalKey() error {
 	c := exec.Command("ssh-keygen", "-t", "ed25519", "-f", filepath.Join(sshDir, "id_ed25519"), "-C", comment)
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	return c.Run()
+	return runPrompting(c)
 }
 
 // FindPubKey locates a public key: identity (+ ".pub" if needed) when given, else the

@@ -61,7 +61,10 @@ mandos client edit acme                # the same, with the current values as de
 mandos client setup-key acme           # (re)install your SSH key on the server
 mandos client remove acme
 
+mandos client find acme.com           # client ID(s) for a domain / name / ssh target
 mandos ssh acme -- uptime              # run a command on the client's server
+mandos wp acme -- option get blogname  # WP-CLI in the client's wp_root
+mandos mux status acme                 # is a shared connection open? (mux close [acme])
 mandos cloud path acme                 # -> …/LIVE_WEB/acme.com (the project folder)
 mandos cloud available acme            # exit 0 if that folder exists, else 1
 mandos config path
@@ -101,11 +104,13 @@ passphrase (when generating your first local key). mandos wires up OpenSSH's
 `SSH_ASKPASS` so this works whether it's run from a terminal or a GUI:
 
 - **From a terminal** — ssh prompts on the terminal as usual (unchanged).
-- **Without a terminal** (e.g. launched by the mandos/wpsite GUI) — ssh can't reach
-  `/dev/tty`, so mandos points `SSH_ASKPASS` at itself (`mandos askpass`, an internal
-  subcommand) which pops a **native macOS password dialog**. The secret goes straight to
-  ssh and is never logged. `SSH_ASKPASS_REQUIRE=force` is deliberately *not* set, so the
-  terminal always wins when one is present.
+- **Without a terminal on stdin** (launched by the mandos/wpsite GUI, or by an agent
+  such as Claude Code) — mandos points `SSH_ASKPASS` at itself (`mandos askpass`, an
+  internal subcommand) which pops a **native macOS password dialog**, and sets
+  `SSH_ASKPASS_REQUIRE=force`: an agent's process may still have a controlling terminal
+  that ssh would otherwise open and silently wait on. The secret goes straight to ssh and
+  is never logged. If nobody answers within **2 minutes**, mandos gives up (exit 1, "run
+  it yourself in a terminal") instead of hanging.
 
 If the key already authenticates, mandos probes that first (`BatchMode=yes`) and skips
 the prompt entirely.
@@ -120,6 +125,40 @@ if mandos cloud available acme; then
   # …
 fi
 ```
+
+### SSH connections: shared, and never prompting without a terminal
+
+`mandos ssh` and `mandos wp` share one SSH connection per server (ControlMaster, sockets
+in `/tmp/mandos-ssh-<uid>/`, 0700). It stays open **~2 minutes** after the last command,
+so a series of calls — typical for an agent, which starts a new process per command —
+authenticates once (≈0.5 s) and every further call takes a few ms. `mandos mux close
+[<name>]` closes it early; that's never required.
+
+Without a terminal on stdin, `ssh`/`wp` run with `BatchMode=yes` (and accept a
+first-seen host key, like onboarding does): a key whose passphrase isn't in the agent
+fails at once instead of hanging, with a hint on stderr (`→ mandos client setup-key
+<name>`, `ssh-add --apple-use-keychain …`). A **changed** host key is never accepted.
+`MANDOS_BATCH=1|0` forces the mode either way.
+
+### For AI agents (Claude Code & co.)
+
+`mandos help agents` is the usage guide for agents that *use* mandos (this README and
+`CLAUDE.md` are for working *on* it): `client find <domain>` → `client get` →
+`mandos wp <client> -- …` / `mandos ssh <client> -- …`, and what needs a person
+(`client add/edit` wizards, `setup-key`). Put this in each colleague's
+`~/.claude/CLAUDE.md`:
+
+```md
+## Client servers
+Access to client servers only via `mandos` — run `mandos help agents` before the first use.
+Never guess SSH addresses; never run `mandos client add/edit/setup-key` yourself.
+```
+
+The snippet is deliberately tiny: it only has to say that mandos exists plus the two
+rules that must hold from the first message on. Everything else comes from `mandos help
+agents`, which ships with the binary and so always matches the installed version. (No
+separate agent skill: a skill only loads when its description matches the request, and
+"update the plugins on muster-gmbh.de" doesn't mention mandos.)
 
 ## GUI
 
@@ -140,4 +179,6 @@ mandos-gui/  Tauri + React desktop front-end (shells out to the CLI)
 
 ## Env overrides
 
-`MANDOS_CONFIG`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`.
+`MANDOS_CONFIG`, `MANDOS_TEAM_CONFIG`, `MANDOS_CLOUD_BASE`; `MANDOS_BATCH` (`1`/`0`:
+force the no-prompt SSH mode on/off), `MANDOS_MUX_DIR` (the control-socket directory —
+keep it short, macOS caps socket paths at 104 bytes).
