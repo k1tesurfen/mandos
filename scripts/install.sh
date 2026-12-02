@@ -22,8 +22,10 @@ c_ok=$'\033[32m'; c_err=$'\033[31m'; c_dim=$'\033[2m'; c_off=$'\033[0m'
 step() { printf '\n%s▶ %s%s\n' "$c_dim" "$1" "$c_off"; }
 ok()   { printf '%s✓ %s%s\n' "$c_ok" "$1" "$c_off"; }
 die()  { printf '%s✗ %s%s\n' "$c_err" "$1" "$c_off" >&2; exit 1; }
-# Run as the user when the target is writable, else with sudo (asks once for the password).
-as_root() { if [ -w "$1" ] || { [ ! -e "$1" ] && [ -w "$(dirname "$1")" ]; }; then shift; "$@"; else shift; sudo "$@"; fi; }
+# Run as the user when DIRECTORY $1 is writable, else with sudo (asks once for the password).
+# Always the directory, never the file: replacing or removing an entry needs write access to
+# the folder — a symlink pointing at a file you own says nothing about that.
+as_root() { if [ -w "$1" ]; then shift; "$@"; else shift; sudo "$@"; fi; }
 
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "mandos runs on macOS with Apple Silicon (M1 or newer) only."
 
@@ -37,7 +39,7 @@ tar -xzf "$tmp/mandos.tgz" -C "$tmp" || die "Das Archiv ist beschädigt."
 
 step "Installiere $APP nach $APPS_DIR …"
 pkill -x mandos-gui 2>/dev/null || true
-as_root "$APPS_DIR/$APP" rm -rf "$APPS_DIR/$APP"
+as_root "$APPS_DIR" rm -rf "$APPS_DIR/$APP"
 as_root "$APPS_DIR" mv "$tmp/$APP" "$APPS_DIR/$APP"
 # The in-app updater replaces the bundle in place, so it must belong to the user.
 [ -O "$APPS_DIR/$APP" ] || sudo chown -R "$(id -un)" "$APPS_DIR/$APP"
@@ -47,8 +49,8 @@ ok "$APP installiert."
 step "Verknüpfe den Befehl mandos (evtl. Passwort-Abfrage) …"
 cli="$(find "$APPS_DIR/$APP/Contents/Resources" -type f -name mandos -path '*/bin/*' | head -1)"
 [ -n "$cli" ] || die "Die mandos-Kommandozeile fehlt im App-Bundle."
-as_root "$BIN_DIR" mkdir -p "$BIN_DIR"
-as_root "$BIN_DIR/mandos" ln -sfn "$cli" "$BIN_DIR/mandos"
+[ -d "$BIN_DIR" ] || sudo mkdir -p "$BIN_DIR"
+as_root "$BIN_DIR" ln -sfn "$cli" "$BIN_DIR/mandos"
 ok "$("$BIN_DIR/mandos" version) → $BIN_DIR/mandos"
 
 echo
