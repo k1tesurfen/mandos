@@ -127,3 +127,82 @@ func TestTeamPublishFromLocal(t *testing.T) {
 		t.Error("publishing twice must fail")
 	}
 }
+
+// team edit: several fields in one write (all or nothing), switching agenturserver ↔
+// mStudio keeps the id, and the port follows the team's target into colleagues' copies.
+func TestTeamEditSwitchesTypeAndPortFollows(t *testing.T) {
+	w := newWorld(t)
+	w.run(t, "client", "remove", "acme")
+	w.writeTeam(t, teamBody)
+	w.run(t, "config", "init", "--mstudio-user", "me@agentur.de")
+	w.admin(t)
+	if r := w.run(t, "client", "import", "--no-probe"); r.code != 0 {
+		t.Fatalf("import: %s", r.stderr)
+	}
+	if w.get(t, "baker", "port") != "2222" {
+		t.Fatal("setup: baker should have port 2222")
+	}
+	before, _ := os.ReadFile(w.team)
+
+	// Refused as a whole: mStudio with a port — the domain change must not be written either.
+	if r := w.run(t, "team", "edit", "cafe", "--domain", "cafe.de", "--port", "2222"); r.code == 0 || !strings.Contains(r.stderr, "unimportable") {
+		t.Errorf("mstudio + port: exit %d %q", r.code, r.stderr)
+	}
+	for _, args := range [][]string{
+		{"team", "edit", "baker"}, // nothing to change
+		{"team", "edit", "baker", "--ssh", "a@b", "--mstudio", "a@ssh.c.project.host"}, // both
+		{"team", "edit", "baker", "--ssh", ""},                                         // no target
+		{"team", "edit", "baker", "--mstudio", "me@x.de@a@ssh.c.project.host"},         // login included
+		{"team", "edit", "baker", "--wp-root", "rel/path"},
+		{"team", "edit", "nope", "--domain", "x.de"},
+	} {
+		if r := w.run(t, args...); r.code == 0 {
+			t.Errorf("mandos %s should fail", strings.Join(args, " "))
+		}
+	}
+	// Dry run: reports, writes nothing. The port goes away with the switch.
+	r := w.run(t, "team", "edit", "baker", "--mstudio", "a-zz@ssh.lashorst.project.host", "--wp-root", "/html/baker", "--dry-run", "--json")
+	var ch []struct{ Key, From, To string }
+	if err := json.Unmarshal([]byte(r.stdout), &ch); err != nil || len(ch) != 4 {
+		t.Fatalf("dry-run json: %v %q %s", err, r.stdout, r.stderr)
+	}
+	want := map[string][2]string{"mstudio": {"", "a-zz@ssh.lashorst.project.host"}, "port": {"2222", ""}, "ssh": {"u@baker.example", ""}, "wp_root": {"", "/html/baker"}}
+	for _, c := range ch {
+		if w, ok := want[c.Key]; !ok || w != [2]string{c.From, c.To} {
+			t.Errorf("change %+v unexpected", c)
+		}
+	}
+	if after, _ := os.ReadFile(w.team); string(after) != string(before) {
+		t.Fatal("a refused edit or a dry run wrote the team file")
+	}
+	// The real switch: one write, id and comments kept.
+	r = w.run(t, "team", "edit", "baker", "--mstudio", "a-zz@ssh.lashorst.project.host", "--wp-root", "/html/baker")
+	if r.code != 0 || !strings.Contains(r.stdout, "port: 2222 → (none)") {
+		t.Fatalf("edit: %d %s %s", r.code, r.stdout, r.stderr)
+	}
+	b, _ := os.ReadFile(w.team)
+	if !strings.Contains(string(b), "# shared on Drive") || !strings.Contains(string(b), tidBaker) || strings.Contains(string(b), "u@baker.example") {
+		t.Errorf("team file after switch:\n%s", b)
+	}
+	if r := w.run(t, "team", "edit", "baker", "--wp-root", "/html/baker"); r.stdout != "No changes.\n" {
+		t.Errorf("no-op edit: %q", r.stdout)
+	}
+	// The colleague's next import: new target, and the old port is gone.
+	if r := w.run(t, "client", "import", "--no-probe"); r.code != 0 {
+		t.Fatalf("re-import: %s", r.stderr)
+	}
+	if got := w.get(t, "baker", "ssh"); got != "me@agentur.de@a-zz@ssh.lashorst.project.host" {
+		t.Errorf("baker ssh after import = %q", got)
+	}
+	if got := w.get(t, "baker", "port"); got != "" {
+		t.Errorf("baker port after switch to mStudio = %q, want none", got)
+	}
+	// And back to an agenturserver with a port.
+	if r := w.run(t, "team", "edit", "baker", "--ssh", "u@new.example", "--port", "2200"); r.code != 0 {
+		t.Fatalf("switch back: %s", r.stderr)
+	}
+	w.run(t, "client", "import", "--no-probe")
+	if w.get(t, "baker", "ssh") != "u@new.example" || w.get(t, "baker", "port") != "2200" {
+		t.Errorf("after switch back: ssh %q port %q", w.get(t, "baker", "ssh"), w.get(t, "baker", "port"))
+	}
+}

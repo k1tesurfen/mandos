@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RefreshCw, CircleUser, UserPlus, Settings, Download, Users } from "lucide-react";
+import { RefreshCw, CircleUser, UserPlus, Settings, Download, Users, KeyRound } from "lucide-react";
 import "./App.css";
 import ImportView from "./ImportView";
 import TeamView from "./TeamView";
+import AccessView from "./AccessView";
 import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, isMstudio } from "./types";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
@@ -34,7 +35,7 @@ const FIELDS: FieldDef[] = [
     hint: "Name des Projektordners in Google Drive (portabel – bevorzugt gegenüber dem festen Pfad)." },
 ];
 
-type View = "client" | "new" | "import" | "team" | "config";
+type View = "client" | "new" | "import" | "team" | "access" | "config";
 
 interface CloudInfo {
   path: string;
@@ -313,18 +314,20 @@ function App() {
   const goConfig = () => { if (!isRunning) { setView("config"); } };
   const goImport = () => { if (!isRunning) { setView("import"); } };
   const goTeam = () => { if (!isRunning) { setView("team"); } };
+  const goAccess = () => { if (!isRunning) { setView("access"); } };
   const sel = clientList.find((c) => c.name === selected);
 
   // ---- header text ---------------------------------------------------------
 
   const headerTitle = {
-    client: `Kunde: ${selected}`, new: "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", config: "Konfiguration",
+    client: `Kunde: ${selected}`, new: "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Zugänge", config: "Konfiguration",
   }[view];
   const headerSubtitle = {
     client: "SSH-Zugang und Cloud-Zuordnung dieses Kunden verwalten",
     new: "Einen eigenen Kunden anlegen und den SSH-Schlüssel installieren",
     import: "Die Kunden des Teams in deine lokale Liste übernehmen – jederzeit wiederholbar",
     team: "Die geteilte Liste, aus der alle importieren (nur für Admins)",
+    access: "Wer mit welchem Schlüssel auf welche Server darf (nur für Admins)",
     config: "Diesen Rechner mit Team-Datei, Google Drive und mStudio verbinden",
   }[view];
 
@@ -419,6 +422,14 @@ function App() {
                   <button className={`nav-item ${view === "team" ? "active" : ""}`} onClick={goTeam} disabled={isRunning}>
                     <span className="client-icon"><Users size={16} strokeWidth={2} /></span>
                     <span>Team-Datei</span>
+                  </button>
+                </li>
+              )}
+              {config?.admin && (
+                <li>
+                  <button className={`nav-item ${view === "access" ? "active" : ""}`} onClick={goAccess} disabled={isRunning}>
+                    <span className="client-icon"><KeyRound size={16} strokeWidth={2} /></span>
+                    <span>Zugänge</span>
                   </button>
                 </li>
               )}
@@ -598,6 +609,10 @@ function App() {
 
           {view === "team" && config?.admin && (
             <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} />
+          )}
+
+          {view === "access" && config?.admin && (
+            <AccessView runStream={runStream} isRunning={isRunning} log={log} />
           )}
 
           {/* ---- Config ---- */}

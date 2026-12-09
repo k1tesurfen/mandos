@@ -65,6 +65,29 @@ clients:
 Exactly one of `ssh` / `mstudio`. `mandos team …` refuses any write that would break
 that, and any key outside these.
 
+### People (who may reach which agenturserver account)
+
+```yaml
+people:                        # admins only: mandos team person … / GUI "Zugänge"
+  anna:                        # lowercase; ends up in the key's comment as mandos:anna
+    keys:                      # public keys, pasted by an admin (never read from machines)
+      - ssh-ed25519 AAAA… anna@macbook
+    access: all                # every agenturserver client, also future ones …
+  bob:
+    keys: [ssh-ed25519 AAAA… bob@mac]
+    access:                    # … or exactly these client ids
+      - 3f2a9c1e-…
+```
+
+Import never reads this section. `mandos team keys plan` reads every agenturserver
+account's `~/.ssh/authorized_keys` with the admin's own key; `team keys apply` writes it:
+missing keys are appended as `<type> <key> mandos:<person>`; only lines with that marker
+are ever removed (and never the admin's own keys); every other line stays byte for byte.
+A plain line that already holds a wanted key gets the marker (so it can be revoked).
+Each write keeps `authorized_keys.mandos-backup`, refuses if the file changed since it
+was read, and is followed by a fresh login test — on failure the backup is restored.
+mStudio entries (also an mStudio target typed into `ssh:`) are never touched.
+
 ### Import rules (`mandos client import`)
 
 Matched by `id`, never by name.
@@ -72,7 +95,7 @@ Matched by `id`, never by name.
 | Situation | Result |
 |---|---|
 | id not local yet, name free | created under the team's name, `origin: team` |
-| id linked locally (any local name) | fields the team SETS overwrite yours; fields it leaves out stay |
+| id linked locally (any local name) | fields the team SETS overwrite yours; fields it leaves out stay — except `port`: it goes with the target, so a port the team doesn't have is removed |
 | id in `ignored_team_ids` | skipped (`--include-ignored` brings it back) |
 | name taken by an unrelated local client | asked: link yours (`--link <id>`) or another name (`--as <id>=<name>`); no terminal → `<name>-team` |
 | linked locally, gone from the team | asked: remove here too? (`--drop <name>`); no terminal → kept |

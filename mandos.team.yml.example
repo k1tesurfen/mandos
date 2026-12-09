@@ -28,3 +28,12 @@ clients:
                                             # makes it <your mstudio_user>@a-yyw56w@ssh…
                                             # (keys: your mStudio profile; no port)
     wp_root: /html/baker
+
+# Optional, admins only (mandos team person … / GUI "Zugänge"): who may reach which
+# agenturserver account. Keys are PUBLIC keys an admin pasted; `mandos team keys apply`
+# puts them on the servers (comment mandos:<person>) and takes them off again.
+# people:
+#   anna:
+#     keys:
+#       - ssh-ed25519 AAAAC3Nz… anna@macbook
+#     access: all              # or a list of client ids

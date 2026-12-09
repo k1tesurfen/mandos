@@ -105,6 +105,11 @@ func TestPlan(t *testing.T) {
 		t.Errorf("with login + include-ignored: %v", got)
 	}
 	// Same values but a local origin → Update (it gets linked); all equal → Unchanged.
+	// The port goes with the team's target: a local port the team doesn't have is removed.
+	withPort := []Local{{Name: "acme", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "new@acme", "wp_root": "/a", "port": "2222"}}}
+	if a := Plan(entries[:1], withPort, nil, "", false)[0]; a.Kind != Update || len(a.Changes) != 1 || a.Changes[0] != (Change{"port", "2222", ""}) {
+		t.Errorf("stale local port: %+v", a)
+	}
 	same := []Local{{Name: "acme", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "new@acme", "wp_root": "/a"}}}
 	if k := kinds(Plan(entries[:1], same, nil, "", false))["acme"]; k != Unchanged {
 		t.Errorf("identical: %q", k)

@@ -1,6 +1,6 @@
 # Plan: local client registry, stable ids, team import (mandos 0.4.0 + wpsite)
 
-Status: **APPROVED** 2026-12-02 — ALL PHASES IMPLEMENTED (uncommitted in both repos) — next: the rollout below
+Status: **APPROVED** 2026-12-02 — ALL PHASES IMPLEMENTED, released (mandos v0.4.0, wpsite v0.2.0) — rollout steps 0, 1, 3 done on this machine; open: 2 (mStudio sites) and 4 (colleagues)
 
 ## Why
 
@@ -38,7 +38,7 @@ wpsite keying its shared settings and local data by that id.
 | 14 | Admin gate | Local `admin: true` in mandos.yml shows the TEAM view and allows `team` write commands (soft gate; Drive permissions are the real one). |
 | 15 | Local removal of a team client | Tombstone (`ignored_team_ids`). Re-import skips it. `--include-ignored` restores it. |
 | 16 | Team removal of a site | Import asks per client (terminal/GUI). Without a terminal it reports only. |
-| 17 | Re-import overwrite | Team wins for the fields the team entry sets. Fields the team leaves unset stay as local overrides. The name is never touched. |
+| 17 | Re-import overwrite | Team wins for the fields the team entry sets. Fields the team leaves unset stay as local overrides — except `port` (D26). The name is never touched. |
 | 18 | Name clash on import | Ask: link the local client to the team id, or import as `<name>-team`. Without a terminal: suffix + report. |
 | 19 | wpsite | Same effort: shared registry + local data keyed by id; orphan handling. |
 | 20 | wpsite local dirs | Real data in `~/websites/clients/.ids/<id>/`, with a readable `~/websites/clients/<name>` symlink (re-pointed on rename). |
@@ -236,6 +236,22 @@ New keys: `mstudio_user:` and `admin: true|false`. `team_config` and `cloud_base
 - **D24 (P7)**: minimumSystemVersion 13.0, bundle targets app + dmg only, ad-hoc signing ("-").
 - **D25 (P8)**: wpsite `setup` no longer claims to install keys; it points at
   `mandos client import && mandos client setup-key --all`.
+- **D26 (0.4.1)**: The port belongs to the target, not to the colleague: on import a linked
+  client's port always follows the team's (removed when the team has none). Before, a site
+  moved off a port-2222 server kept 2222 in every colleague's copy and could never connect.
+- **D27 (0.4.1)**: `team edit <name> [--ssh|--mstudio] [--port] [--wp-root|--no-wordpress]
+  [--domain] [--cloud-folder] [--dry-run] [--json]` changes several fields in ONE checked
+  write (all or nothing) and switches the access type in place, keeping the id. The GUI's
+  team edit form uses it: server-type radio (only the matching target field), WordPress
+  checkbox, a dry-run summary to confirm, then one write. The GUI used to run one
+  `set`/`unset` per field (partial saves; switching the type was impossible). No locking is
+  added: admins never edit at the same time (user, 2026-12-09); the mtime check stays.
+- **D28 (0.4.1)**: Decision 8 superseded for colleagues: instead of typing every account's
+  password, an admin pastes their PUBLIC key into the team file's `people:` section
+  (decided 2026-12-09: in the team file so a second admin shares it; keys only by manual
+  paste, no file drop-off) and syncs both ways with `team keys apply` using the admin's
+  own key. Only lines marked `mandos:<person>` are ever removed, never the admin's keys.
+  `setup-key --all` stays for anyone who has the passwords.
 
 ## Verified
 

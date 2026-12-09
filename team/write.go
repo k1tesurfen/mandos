@@ -8,10 +8,12 @@ package team
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 
 	"gopkg.in/yaml.v3"
 )
@@ -37,6 +39,19 @@ func NewID() string {
 
 // edit applies fn to the clients mapping of the team file and writes it back safely.
 func edit(path string, fn func(cn *yaml.Node) error) error {
+	return editTop(path, func(top *yaml.Node) error {
+		cn := mapGet(top, "clients")
+		if cn == nil || cn.Kind != yaml.MappingNode { // absent, or `clients:` with nothing under it
+			cn = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			mapSet(top, "clients", cn)
+		}
+		cn.Style &^= yaml.FlowStyle
+		return fn(cn)
+	})
+}
+
+// editTop applies fn to the team file's top-level mapping and writes it back safely.
+func editTop(path string, fn func(top *yaml.Node) error) error {
 	before, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -56,14 +71,7 @@ func edit(path string, fn func(cn *yaml.Node) error) error {
 		doc.Kind = yaml.DocumentNode
 		doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
-	top := doc.Content[0]
-	cn := mapGet(top, "clients")
-	if cn == nil || cn.Kind != yaml.MappingNode { // absent, or `clients:` with nothing under it
-		cn = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-		mapSet(top, "clients", cn)
-	}
-	cn.Style &^= yaml.FlowStyle
-	if err := fn(cn); err != nil {
+	if err := fn(doc.Content[0]); err != nil {
 		return err
 	}
 	var buf bytes.Buffer
@@ -167,6 +175,84 @@ func Set(path, name, key, value string) error {
 		return check(name, m)
 	})
 }
+
+// Modify changes several fields of an entry in ONE write, checked once at the end:
+// either every change is saved or none. A value of "" removes the field. Setting one
+// target switches the access type: --mstudio drops ssh and port, --ssh drops mstudio
+// (and its port, unless a port is given too) — the id stays. dryRun computes the
+// changes without writing. Returns the changes, sorted by key.
+func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, error) {
+	for k := range set {
+		if !allowedKeys[k] {
+			return nil, fmt.Errorf("the team file holds access fields only (ssh, mstudio, port, wp_root, domain, cloud_folder), not %q", k)
+		}
+	}
+	if set["ssh"] != "" && set["mstudio"] != "" {
+		return nil, fmt.Errorf("give either an ssh or an mstudio target, not both")
+	}
+	want := map[string]string{}
+	for k, v := range set {
+		want[k] = v
+	}
+	var changes []Change
+	err := edit(path, func(cn *yaml.Node) error {
+		m := mapGet(cn, name)
+		if m == nil {
+			return fmt.Errorf("the team file has no client %q", name)
+		}
+		oldKey := "" // switching the access type: the target key it replaces
+		switch {
+		case want["mstudio"] != "" && str(m, "ssh") != "":
+			oldKey, want["ssh"] = "ssh", ""
+			if _, given := set["port"]; !given {
+				want["port"] = ""
+			}
+		case want["ssh"] != "" && str(m, "mstudio") != "":
+			oldKey, want["mstudio"] = "mstudio", ""
+		}
+		keys := make([]string, 0, len(want))
+		for k := range want {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if from := str(m, k); from != want[k] {
+				changes = append(changes, Change{k, from, want[k]})
+			}
+		}
+		if oldKey != "" { // the new target takes the old one's place (and drops its comment)
+			for i := 0; i+1 < len(m.Content); i += 2 {
+				if m.Content[i].Value == oldKey {
+					newKey := map[string]string{"ssh": "mstudio", "mstudio": "ssh"}[oldKey]
+					m.Content[i] = scalar(newKey)
+					m.Content[i+1] = scalar(want[newKey])
+					break
+				}
+			}
+		}
+		for _, c := range changes {
+			if c.To == "" {
+				mapDelete(m, c.Key)
+			} else {
+				mapSet(m, c.Key, scalar(c.To))
+			}
+		}
+		if err := check(name, m); err != nil {
+			return err
+		}
+		if dryRun || len(changes) == 0 {
+			return errNoWrite
+		}
+		return nil
+	})
+	if errors.Is(err, errNoWrite) {
+		err = nil
+	}
+	return changes, err
+}
+
+// errNoWrite makes edit stop before writing (dry run, or nothing changed).
+var errNoWrite = errors.New("no write")
 
 // Unset removes one field of an entry; the entry must stay importable.
 func Unset(path, name, key string) error {

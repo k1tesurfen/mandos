@@ -70,7 +70,7 @@ mandos client setup-key --all            # your key onto every agenturserver lac
 
 From then on your connections are yours: `client add/edit/rename/remove` change only
 your `clients.yml`. Re-run `mandos client import` whenever the team file changed — it
-adds new sites, updates the fields the team sets, asks about sites the team dropped and
+adds new sites, updates the fields the team sets (the port always follows the team's target), asks about sites the team dropped and
 never brings back a client you removed (`--include-ignored` does).
 
 See `mandos.yml.example` (local) and `mandos.team.yml.example` (team). Full schema in
@@ -86,8 +86,18 @@ mandos team assign-ids                   # once: give every entry an id (import 
 mandos team add shop --mstudio a-yyw56w@ssh.lashorst.project.host --wp-root /html/shop
 mandos team add acme --ssh acme@agentur.example --wp-root /html/wordpress
 mandos team add --from-local myclient    # publish one of your clients under its id
+mandos team edit acme --mstudio a-x@ssh.lashorst.project.host   # several fields, one write;
+                                         # switches agenturserver ↔ mStudio, keeps the id
 mandos team set|unset|rename|remove …    # every write re-checks the file didn't change
 ```
+
+**Zugänge (keys for colleagues, no passwords):** colleagues send you their public key
+(`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Zugänge* view (or
+`mandos team person add anna "<key>"`), choose their clients
+(`mandos team person access anna --all` / `… acme baker`) and press *Server abgleichen*
+(`mandos team keys plan`, then `mandos team keys apply`). mandos logs in with YOUR key,
+adds/removes only the keys it placed (comment `mandos:<name>`), never yours, keeps a
+backup on each server and restores it if your own login fails afterwards.
 
 ## Build from source / release
 

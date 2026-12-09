@@ -25,7 +25,7 @@ import (
 	"mandos/remote"
 )
 
-const version = "0.4.0"
+const version = "0.4.1"
 
 func main() {
 	args := os.Args[1:]
@@ -244,6 +244,10 @@ func noteTeamLinked(name, key string) {
 		return
 	}
 	if o, _ := client.GetField(name, "origin"); o == client.OriginTeam {
+		if key == "port" { // the port goes with the team's target (team.Entry.Fields)
+			fmt.Fprintf(os.Stderr, "mandos: note: %s is linked to the team registry — the next mandos client import resets the port to the team's\n", name)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "mandos: note: %s is linked to the team registry — if the team sets %s, the next mandos client import overwrites it\n", name, key)
 	}
 }
@@ -1189,10 +1193,19 @@ local settings (mandos config init --admin yes).
   assign-ids                            give every entry without an id one (once, admin)
   add <name> (--ssh … | --mstudio …) (--wp-root <p> | --no-wordpress) [options]
   add --from-local <client> [<name>]    publish one of your clients (keeps its id)
-  set <name> <key> <value>              change a field (ssh, mstudio, port, wp_root,
+  edit <name> [--ssh … | --mstudio …] [options]
+                                        change several fields in one safe write; can
+                                        switch agenturserver ↔ mStudio (the id stays)
+  set <name> <key> <value>              change one field (ssh, mstudio, port, wp_root,
   unset <name> <key>                    domain, cloud_folder)
   rename <name> <new-name>              change the team name (the id stays)
   remove <name>                         delete an entry (alias: rm)
+
+  people [--json]                       who may reach which servers, with key fingerprints
+  person add|add-key|remove-key|access|remove …
+                                        manage people and their public keys (pasted by you)
+  keys plan [--json]                    compare every server's authorized_keys with the list
+  keys apply [--yes]                    put keys on / take keys off the servers
 
 Every change re-reads the file and refuses to write if it changed meanwhile (Drive has
 no locking).
@@ -1218,6 +1231,89 @@ puts their own mStudio login in front.
 
 --from-local publishes one of YOUR clients under its id (an mStudio target loses your
 login prefix) and links it (origin: team), so nothing is duplicated.
+`,
+	"team edit": `Usage: mandos team edit <name> [--ssh <user@host> | --mstudio <app@ssh.<cluster>.project.host>]
+                        [--port <n>] [--wp-root <path> | --no-wordpress] [--domain <d>]
+                        [--cloud-folder <f>] [--dry-run] [--json]
+
+Changes several fields of a team entry in ONE write: either all of them are saved or
+none (the entry must stay importable). Only the flags you give change anything; an
+empty value removes the field (--domain "", --port "").
+
+Switching the access type is one step and keeps the id: --mstudio on an agenturserver
+entry drops its ssh and port, --ssh on an mStudio entry drops its mstudio target.
+Colleagues get the new target (and port) at their next mandos client import.
+
+--dry-run prints what would change without writing; --json prints the changes as
+[{"Key","From","To"}] (for the GUI). Prints "No changes." when nothing differs.
+`,
+	"team people": `Usage: mandos team people [--json]
+
+Lists the people in the team file: their public keys (type, SHA256 fingerprint,
+comment) and which clients they may reach ("all" includes clients added later).
+`,
+	"team person": `Usage: mandos team person <subcommand>
+
+People are colleagues whose public key an ADMIN pasted into the team file. Nothing
+here touches a server — that is mandos team keys apply.
+
+  add <name> <public key>               add someone (name: lowercase, e.g. anna)
+  add-key <name> <public key>           another key for them (a second Mac)
+  remove-key <name> <SHA256:…>          drop one key (by fingerprint)
+  access <name> (--all | --none | <client>…)
+                                        set which clients they may reach
+  remove <name>                         delete them (alias: rm)
+
+Give "-" instead of the key to read it from stdin.
+`,
+	"team person add": `Usage: mandos team person add <name> <public key>
+
+Adds a person with one public key (the contents of their ~/.ssh/id_ed25519.pub) and no
+access yet. Private keys, damaged or truncated keys are refused. Prints the key's
+fingerprint — compare it with the sender's: ssh-keygen -lf ~/.ssh/id_ed25519.pub
+`,
+	"team person add-key": `Usage: mandos team person add-key <name> <public key>
+
+Adds another public key to a person (e.g. a second Mac).
+`,
+	"team person remove-key": `Usage: mandos team person remove-key <name> <SHA256:fingerprint>
+
+Removes one key from a person (fingerprints: mandos team people). The key leaves the
+servers at the next mandos team keys apply.
+`,
+	"team person access": `Usage: mandos team person access <name> (--all | --none | <client>…)
+
+Sets which agenturserver clients the person may reach (team names or ids; replaces the
+previous list). --all also covers clients added later. mStudio sites can't be given —
+access there comes from the person's mStudio profile.
+`,
+	"team person remove": `Usage: mandos team person remove <name>      (alias: rm)
+
+Deletes the person from the team file. Their keys leave the servers at the next
+mandos team keys apply.
+`,
+	"team keys": `Usage: mandos team keys <plan|apply>
+
+  plan [--json]     read every agenturserver account's ~/.ssh/authorized_keys (with
+                    YOUR key) and show what would change
+  apply [--yes]     show the plan, ask, then write the accounts that differ
+
+mandos only ever removes lines it wrote itself (comment "mandos:<person>") and never
+your own keys; other keys are shown and left alone. Each write keeps
+~/.ssh/authorized_keys.mandos-backup, refuses if the file changed meanwhile, and logs
+in again afterwards — if your login fails, the backup is restored. mStudio sites are
+never touched.
+`,
+	"team keys plan": `Usage: mandos team keys plan [--json]
+
+Reads every agenturserver account's authorized_keys and shows, per account: keys to
+add (+), keys already there that get the mandos marker (~), keys to remove (−), your
+own keys that stay (!) and other keys mandos leaves alone (?). Writes nothing.
+`,
+	"team keys apply": `Usage: mandos team keys apply [--yes]
+
+Shows the plan, asks for confirmation (--yes: don't ask — needed without a terminal),
+then writes each account that differs. See mandos team keys --help for the safeguards.
 `,
 	"team set": `Usage: mandos team set <name> <key> <value>
 

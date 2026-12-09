@@ -40,6 +40,12 @@ func (e Entry) Fields(mstudioUser string) map[string]string {
 			f[k] = v
 		}
 	}
+	// The port belongs to the target, not to the colleague: when the team sets the
+	// target, the team's port wins even when it has none (port: "" = remove a local
+	// one) — otherwise a site moved off a port-2222 server would keep 2222 forever.
+	if f["ssh"] != "" {
+		f["port"] = e.Port
+	}
 	return f
 }
 

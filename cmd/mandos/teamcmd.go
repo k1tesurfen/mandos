@@ -19,7 +19,7 @@ import (
 
 func cmdTeam(args []string) {
 	if len(args) == 0 {
-		die("usage: mandos team <list|assign-ids|add|set|unset|rename|remove> … (try: mandos team --help)")
+		die("usage: mandos team <list|assign-ids|add|edit|set|unset|rename|remove|people|person|keys> … (try: mandos team --help)")
 	}
 	helpIfFirst(args, "team")
 	if len(args) > 1 {
@@ -28,6 +28,13 @@ func cmdTeam(args []string) {
 			sub = "remove"
 		}
 		helpIfFirst(args[1:], "team "+sub)
+		if (sub == "person" || sub == "keys") && len(args) > 2 { // team person add --help
+			nested := args[1]
+			if nested == "rm" {
+				nested = "remove"
+			}
+			helpIfFirst(args[2:], "team "+sub+" "+nested)
+		}
 	}
 	path, err := config.TeamPath()
 	if err != nil {
@@ -58,6 +65,14 @@ func cmdTeam(args []string) {
 		fmt.Printf("Gave %d client(s) an id: %s\n", len(names), strings.Join(names, ", "))
 	case "add":
 		teamAdd(path, rest)
+	case "edit":
+		teamEdit(path, rest)
+	case "people":
+		teamPeople(path, rest)
+	case "person":
+		teamPerson(path, rest)
+	case "keys":
+		teamKeys(path, rest)
 	case "set":
 		if len(rest) != 3 {
 			die("usage: mandos team set <name> <key> <value>")
@@ -221,4 +236,92 @@ func teamPublish(path, local, teamName string) {
 	}
 	must(client.Set(local, "origin", client.OriginTeam))
 	fmt.Printf("Published %q to the team file as %q (id %s) and linked it. Colleagues get it with: mandos client import\n", local, teamName, c.ID)
+}
+
+// teamEdit changes several fields of an entry in one checked write (team.Modify).
+func teamEdit(path string, args []string) {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		die("usage: mandos team edit <name> [--ssh … | --mstudio …] [--port <n>] [--wp-root <path> | --no-wordpress] [--domain <d>] [--cloud-folder <f>] [--dry-run] [--json]")
+	}
+	name := args[0]
+	fs := flag.NewFlagSet("team edit", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sshT := fs.String("ssh", "", "")
+	mstudio := fs.String("mstudio", "", "")
+	port := fs.String("port", "", "")
+	wpRoot := fs.String("wp-root", "", "")
+	noWP := fs.Bool("no-wordpress", false, "")
+	domain := fs.String("domain", "", "")
+	folder := fs.String("cloud-folder", "", "")
+	dry := fs.Bool("dry-run", false, "")
+	asJSON := fs.Bool("json", false, "")
+	parseFlags(fs, args[1:], "team edit")
+	if fs.NArg() > 0 {
+		die("unexpected argument %q (try: mandos team edit --help)", fs.Arg(0))
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+
+	set := map[string]string{}
+	for flagName, v := range map[string]*string{"ssh": sshT, "mstudio": mstudio, "port": port, "wp-root": wpRoot, "domain": domain, "cloud-folder": folder} {
+		if given[flagName] {
+			set[strings.ReplaceAll(flagName, "-", "_")] = strings.TrimSpace(*v)
+		}
+	}
+	if given["ssh"] && given["mstudio"] {
+		die("--ssh and --mstudio contradict each other — a client has one target")
+	}
+	if given["ssh"] && set["ssh"] == "" || given["mstudio"] && set["mstudio"] == "" {
+		die("a team client needs a target — to switch the type, give the other one (--ssh or --mstudio)")
+	}
+	if strings.Count(set["mstudio"], "@") > 1 {
+		die("--mstudio takes the target WITHOUT your login: %s", set["mstudio"][strings.Index(set["mstudio"], "@")+1:])
+	}
+	if *noWP {
+		if given["wp-root"] && set["wp_root"] != "" {
+			die("--wp-root and --no-wordpress contradict each other")
+		}
+		set["wp_root"] = ""
+	}
+	if set["wp_root"] != "" && !filepath.IsAbs(set["wp_root"]) {
+		die("--wp-root must be an absolute path, got %q", set["wp_root"])
+	}
+	if given["port"] {
+		if set["port"] != "" && !validPort(set["port"]) {
+			die("--port must be a number between 1 and 65535, got %q", set["port"])
+		}
+		if set["port"] == "22" {
+			set["port"] = "" // 22 is the default — never stored
+		}
+	}
+	if len(set) == 0 {
+		die("nothing to change — give at least one field (try: mandos team edit --help)")
+	}
+
+	changes, err := team.Modify(path, name, set, *dry)
+	if err != nil {
+		die("%v", err)
+	}
+	if *asJSON {
+		if changes == nil {
+			changes = []team.Change{}
+		}
+		printJSON(changes)
+		return
+	}
+	if len(changes) == 0 {
+		fmt.Println("No changes.")
+		return
+	}
+	verb := "Changed"
+	if *dry {
+		verb = "Would change"
+	}
+	fmt.Printf("%s %q in the team file:\n", verb, name)
+	for _, c := range changes {
+		fmt.Printf("  %s: %s → %s\n", c.Key, orNone(c.From), orNone(c.To))
+	}
+	if !*dry {
+		fmt.Println("Colleagues get it with: mandos client import")
+	}
 }

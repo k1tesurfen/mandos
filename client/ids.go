@@ -201,7 +201,8 @@ func IsTeamField(key string) bool { return teamFields[key] }
 
 // ApplyTeam links client name to team id: creates it if needed, sets id (replacing a
 // local one — used when the user links an existing client), origin: team and the given
-// access fields, in one comment-preserving write. Fields not given stay untouched.
+// access fields, in one comment-preserving write. Fields not given stay untouched;
+// port "" removes the local port (it goes with the team's target).
 func ApplyTeam(name, id string, fields map[string]string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("invalid client name %q", name)
@@ -230,8 +231,12 @@ func ApplyTeam(name, id string, fields map[string]string) error {
 	}
 	mapSet(cm, "origin", scalar(OriginTeam))
 	for _, k := range []string{"ssh", "port", "wp_root", "domain", "cloud_folder"} {
-		if v, ok := fields[k]; ok && v != "" {
+		v, ok := fields[k]
+		switch {
+		case ok && v != "":
 			mapSet(cm, k, scalar(v))
+		case ok && k == "port": // port: "" = the team's target has no port → drop a local one
+			mapDelete(cm, k)
 		}
 	}
 	fillIDs(cn)

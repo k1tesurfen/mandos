@@ -475,7 +475,11 @@ const (
 // Probe tries `ssh <target> true` without any prompt (BatchMode) and classifies the
 // outcome. The second value is ssh's own message, for the user.
 func Probe(target, port, identity string) (ProbeResult, string) {
-	a := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new"}
+	// ControlMaster=no + ControlPath=none: a REAL login every time — never ride on an
+	// open shared connection (the user's own ~/.ssh/config may set one up), or a key
+	// that stopped working would look fine.
+	a := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new",
+		"-o", "ControlMaster=no", "-o", "ControlPath=none"}
 	a = append(a, identityOpts(identity)...)
 	a = append(a, portOpts(port)...)
 	a = append(a, target, "true")
@@ -656,4 +660,39 @@ func IsMstudio(target string) bool {
 		host = host[i+1:]
 	}
 	return strings.HasSuffix(strings.ToLower(host), ".project.host")
+}
+
+// Login returns the canonical login ssh really uses for target/port —
+// "user@hostname:port", lowercased host, as `ssh -G` resolves it (Host aliases, User/
+// Port from ~/.ssh/config) — so one server account is never counted twice just because
+// it is written two ways ("22" vs "", u@HOST vs u@host, an alias). Falls back to the
+// normalised strings when ssh -G gives nothing usable.
+func Login(target, port string) string {
+	user, host := "", target
+	if i := strings.LastIndex(target, "@"); i >= 0 {
+		user, host = target[:i], target[i+1:]
+	}
+	p := port
+	if p == "" {
+		p = "22"
+	}
+	a := append([]string{"-G"}, portOpts(port)...)
+	if out, err := exec.Command("ssh", append(a, target)...).Output(); err == nil {
+		var gu, gh, gp string
+		for _, l := range strings.Split(string(out), "\n") {
+			k, v, _ := strings.Cut(strings.TrimSpace(l), " ")
+			switch k {
+			case "user":
+				gu = v
+			case "hostname":
+				gh = v
+			case "port":
+				gp = v
+			}
+		}
+		if gu != "" && gh != "" && gp != "" {
+			user, host, p = gu, gh, gp
+		}
+	}
+	return user + "@" + strings.ToLower(host) + ":" + p
 }

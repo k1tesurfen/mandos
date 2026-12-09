@@ -352,7 +352,7 @@ func printImport(rs []importResult, dry bool) {
 		}
 		fmt.Println(line)
 		for _, c := range r.Changes {
-			fmt.Printf("             %s: %s → %s\n", c.Key, orNone(c.From), c.To)
+			fmt.Printf("             %s: %s → %s\n", c.Key, orNone(c.From), orNone(c.To))
 		}
 		if r.Note != "" {
 			fmt.Printf("             %s\n", r.Note)

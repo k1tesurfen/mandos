@@ -63,6 +63,19 @@ a terminal — the GUI passes its decisions as `--link/--as/--drop`. mStudio tar
 the user's mStudio profile, so `setup-key` refuses them. wpsite ≥ 0.2.0 keys its registry
 and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
 
+## People and keys (`mandos team person|people|keys`, GUI "Zugänge")
+
+Admins manage who may reach which agenturserver account: the team file's `people:`
+section (package `team`, `people.go`; import never reads it) holds each person's PUBLIC
+keys — pasted by the admin, never collected from machines — and `access: all | [ids]`.
+The decisions are pure (`access.Sync`); `team keys apply` writes over SSH with the
+admin's key. Never weaken its rules: remove ONLY lines marked `mandos:<person>`, never
+the admin's own keys (`ownKeyBlobs`), keep every other line byte for byte, refuse when
+the file changed since it was read, keep `.mandos-backup`, re-login afterwards and
+restore on failure, judge success by the scripts' end marker (some hosts exit 255 with
+full output). mStudio targets are never touched. `keys_test.go` runs it all against a
+fake ssh that executes the scripts for real.
+
 ## Releases (`scripts/release.sh`, `scripts/install.sh`)
 
 Built locally on Apple Silicon, ad-hoc signed (no Apple Developer ID), uploaded with `gh`.

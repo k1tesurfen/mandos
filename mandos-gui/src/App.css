@@ -781,3 +781,19 @@ body {
 .link-btn { background: none; border: none; color: var(--color-accent); cursor: pointer; padding: 0; font: inherit; text-decoration: underline; }
 .update-banner { display: flex; align-items: center; gap: 12px; margin-left: auto; margin-right: 16px; font-size: 13px; }
 .update-banner .btn-primary { padding: 6px 14px; }
+
+/* Team entry edit: the dry-run summary the admin confirms before anything is written */
+.change-preview {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-off-white);
+}
+
+/* Zugänge (admin): key paste fields, the access checklist and plan markers */
+.key-input { font-size: 12px; resize: vertical; word-break: break-all; }
+.access-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin: 6px 0 10px; }
+.change-add { color: oklch(0.5 0.13 150); font-weight: 600; }
+.change-adopt { color: oklch(0.5 0.1 250); font-weight: 600; }
+.change-remove { color: var(--color-danger); font-weight: 600; }
+.pill-unchanged { background: var(--color-gray-100); }
