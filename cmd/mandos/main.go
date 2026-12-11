@@ -1196,6 +1196,7 @@ local settings (mandos config init --admin yes).
 
   list [--ids] [--json]                 team clients, one per line (--ids: "id<TAB>name")
   assign-ids                            give every entry without an id one (once, admin)
+  tidy [--dry-run]                      mandos header, stray comments removed, data unchanged
   add <name> (--ssh … | --mstudio …) (--wp-root <p> | --no-wordpress) [options]
   add --from-local <client> [<name>]    publish one of your clients (keeps its id)
   edit <name> [--ssh … | --mstudio …] [options]
@@ -1214,6 +1215,14 @@ local settings (mandos config init --admin yes).
 
 Every change re-reads the file and refuses to write if it changed meanwhile (Drive has
 no locking).
+`,
+	"team tidy": `Usage: mandos team tidy [--dry-run]
+
+Rewrites the team file in mandos's own form: the "Managed by mandos" header on top and
+no other comments (left-overs from hand edits or older tools). Data is never changed —
+the result is checked to hold exactly the same values, otherwise nothing is written.
+--dry-run prints the result instead. The team file is changed only through mandos,
+never by hand.
 `,
 	"team list": `Usage: mandos team list [--ids] [--json]
 

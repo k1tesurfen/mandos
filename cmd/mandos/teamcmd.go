@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -19,7 +20,7 @@ import (
 
 func cmdTeam(args []string) {
 	if len(args) == 0 {
-		die("usage: mandos team <list|assign-ids|add|edit|set|unset|rename|remove|people|person|keys> … (try: mandos team --help)")
+		die("usage: mandos team <list|assign-ids|tidy|add|edit|set|unset|rename|remove|people|person|keys> … (try: mandos team --help)")
 	}
 	helpIfFirst(args, "team")
 	if len(args) > 1 {
@@ -63,6 +64,8 @@ func cmdTeam(args []string) {
 			return
 		}
 		fmt.Printf("Gave %d client(s) an id: %s\n", len(names), strings.Join(names, ", "))
+	case "tidy":
+		teamTidy(path, rest)
 	case "add":
 		teamAdd(path, rest)
 	case "edit":
@@ -324,4 +327,30 @@ func teamEdit(path string, args []string) {
 	if !*dry {
 		fmt.Println("Colleagues get it with: mandos client import")
 	}
+}
+
+// teamTidy: `mandos team tidy [--dry-run]` — mandos's own header, no stray comments,
+// data unchanged (team.Tidy refuses otherwise).
+func teamTidy(path string, args []string) {
+	fs := flag.NewFlagSet("team tidy", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dry := fs.Bool("dry-run", false, "show the result, write nothing")
+	parseFlags(fs, args, "team tidy")
+	if fs.NArg() > 0 {
+		die("unexpected argument %q (try: mandos team tidy --help)", fs.Arg(0))
+	}
+	before, after, err := team.Tidy(path, *dry)
+	if err != nil {
+		die("%v", err)
+	}
+	if before == after {
+		fmt.Println("The team file is already tidy.")
+		return
+	}
+	if *dry {
+		fmt.Print(after)
+		fmt.Fprintln(os.Stderr, "(dry run — nothing was written; the data is unchanged, only comments differ)")
+		return
+	}
+	fmt.Println("Tidied the team file: mandos header, stray comments removed, data unchanged.")
 }

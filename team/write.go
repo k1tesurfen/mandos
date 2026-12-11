@@ -52,6 +52,11 @@ func edit(path string, fn func(cn *yaml.Node) error) error {
 
 // editTop applies fn to the team file's top-level mapping and writes it back safely.
 func editTop(path string, fn func(top *yaml.Node) error) error {
+	return editDoc(path, func(doc *yaml.Node) error { return fn(doc.Content[0]) })
+}
+
+// editDoc is editTop on the whole document (its head comment included).
+func editDoc(path string, fn func(doc *yaml.Node) error) error {
 	before, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -71,7 +76,7 @@ func editTop(path string, fn func(top *yaml.Node) error) error {
 		doc.Kind = yaml.DocumentNode
 		doc.Content = []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}
 	}
-	if err := fn(doc.Content[0]); err != nil {
+	if err := fn(&doc); err != nil {
 		return err
 	}
 	var buf bytes.Buffer

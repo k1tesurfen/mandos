@@ -143,3 +143,39 @@ func TestWriteAddsManagedHeaderOnce(t *testing.T) {
 		t.Errorf("reload: %v %+v", err, es)
 	}
 }
+
+// tidy: standard header, no stray comments, data untouched; idempotent; dry run writes nothing.
+func TestTidy(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "team.yml")
+	src := "# wpsite TEAM config — old header\n\nclients:\n  eabb:\n    id: " + idA +
+		"\n    ssh: p1@p1.example # ssh target\n    wp_root: /html/wordpress # path\n    # Optional per-client overrides:\n    # local_host: acme.test\n    #\n  zeta:\n    id: " + idB +
+		"\n    mstudio: a-x@ssh.c.project.host\npeople:\n  anna:\n    keys: []\n    access: all\n"
+	os.WriteFile(f, []byte(src), 0o644)
+	before, after, err := Tidy(f, true)
+	if err != nil || before != src {
+		t.Fatalf("dry: %v", err)
+	}
+	if b, _ := os.ReadFile(f); string(b) != src {
+		t.Error("dry run wrote")
+	}
+	if strings.Contains(after, "wpsite") || strings.Contains(after, "local_host") || strings.Contains(after, "# ssh target") ||
+		!strings.HasPrefix(after, "# "+ManagedMarker) || !strings.Contains(after, "p1@p1.example") {
+		t.Errorf("after:\n%s", after)
+	}
+	if _, _, err := Tidy(f, false); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(f)
+	if string(b) != after {
+		t.Errorf("written != preview:\n%s", b)
+	}
+	if es, _ := Load(f); len(es) != 2 || es[0].SSH != "p1@p1.example" || es[1].Mstudio == "" {
+		t.Errorf("entries: %+v", es)
+	}
+	if ps, _ := LoadPeople(f); len(ps) != 1 || !ps[0].All {
+		t.Errorf("people: %+v", ps)
+	}
+	if b2, a2, _ := Tidy(f, true); b2 != a2 {
+		t.Error("tidy is not idempotent")
+	}
+}

@@ -96,7 +96,7 @@ func TestHelpEverywhere(t *testing.T) {
 		{"client", "setup-key", "--help"}, {"client", "setup-key", "acme", "--help"}, {"client", "setup-key", "--all", "--help"},
 		{"client", "has", "--help"}, {"client", "find", "--help"},
 		{"client", "name", "--help"}, {"client", "rename", "--help"}, {"client", "import", "--help"}, {"help", "client", "import"},
-		{"team", "--help"}, {"team", "list", "--help"}, {"team", "assign-ids", "-h"}, {"team", "add", "--help"}, {"team", "edit", "--help"}, {"team", "set", "--help"}, {"team", "unset", "--help"}, {"team", "rename", "--help"}, {"team", "remove", "--help"}, {"team", "rm", "--help"},
+		{"team", "--help"}, {"team", "list", "--help"}, {"team", "assign-ids", "-h"}, {"team", "tidy", "--help"}, {"team", "add", "--help"}, {"team", "edit", "--help"}, {"team", "set", "--help"}, {"team", "unset", "--help"}, {"team", "rename", "--help"}, {"team", "remove", "--help"}, {"team", "rm", "--help"},
 		{"team", "people", "--help"}, {"team", "person", "--help"}, {"team", "person", "add", "--help"}, {"team", "person", "add-key", "-h"},
 		{"team", "person", "remove-key", "--help"}, {"team", "person", "access", "--help"}, {"team", "person", "remove", "--help"}, {"team", "person", "rm", "--help"},
 		{"team", "keys", "--help"}, {"team", "keys", "plan", "--help"}, {"team", "keys", "apply", "-h"},
