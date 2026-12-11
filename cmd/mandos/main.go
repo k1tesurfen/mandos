@@ -1005,7 +1005,7 @@ objects with the access fields (name, id, origin, ssh, port, wp_root, domain, cl
 Prints the local name of the client with this id; exits 1 when no client has it.
 `,
 	"client import": `Usage: mandos client import [--dry-run] [--json] [--include-ignored] [--no-probe]
-                          [--link <id>] [--as <id>=<name>] [--drop <name>]
+                          [--link <id>] [--as <id>=<name>] [--drop <name>] | --auto
 
 Brings the clients of the team file (mandos config get team-config) into your local
 registry. Run it any time — it matches by id, so clients you renamed stay linked:
@@ -1027,6 +1027,11 @@ clients are kept. The GUI decides instead with:
   --as <id>=<name>     import that team entry under <name>
   --drop <name>        remove that client the team no longer has
 --dry-run shows the plan without writing; --json prints it (or the result) as JSON.
+
+--auto applies only what needs no decision — new team clients and changed team fields —
+and leaves name clashes, dropped clients and the mStudio question untouched (listed with
+their plan action, as in --dry-run). It never asks. The GUI runs it on its own so team
+changes arrive without anyone opening the import.
 `,
 	"client rename": `Usage: mandos client rename <name> <new-name>
 

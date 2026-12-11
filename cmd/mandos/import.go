@@ -49,6 +49,7 @@ func clientImport(args []string) {
 	asJSON := fs.Bool("json", false, "machine-readable result")
 	inclIgnored := fs.Bool("include-ignored", false, "also bring back clients you removed")
 	noProbe := fs.Bool("no-probe", false, "skip the connection test")
+	auto := fs.Bool("auto", false, "apply only what needs no decision (new team clients, changed team fields); never ask")
 	var link, as, drop multiFlag
 	fs.Var(&link, "link", "<id>: link the same-named local client to this team entry")
 	fs.Var(&as, "as", "<id>=<name>: import this team entry under another local name")
@@ -69,7 +70,10 @@ func clientImport(args []string) {
 	if err != nil {
 		die("%v", err)
 	}
-	ask := interactive() && !*dry && !*asJSON
+	if *auto && (len(link) > 0 || len(as) > 0 || len(drop) > 0 || *inclIgnored) {
+		die("--auto applies only what needs no decision — it can't be combined with --link/--as/--drop/--include-ignored")
+	}
+	ask := interactive() && !*dry && !*asJSON && !*auto
 	var p *prompter
 	if ask {
 		p = newPrompter()
@@ -141,7 +145,9 @@ func clientImport(args []string) {
 	var results []importResult
 	for _, a := range plan {
 		r := importResult{Name: a.Name, Team: a.Entry.Name, ID: a.Entry.ID, SSH: a.Fields["ssh"], Changes: a.Changes, mstudio: a.Entry.Mstudio != ""}
-		if *dry {
+		if *dry || (*auto && a.Kind != team.Create && a.Kind != team.Update && a.Kind != team.Unchanged) {
+			// --auto leaves every decision (clash, dropped site, mStudio login) untouched
+			// and reports it as still pending, exactly like the dry run.
 			r.Action = string(a.Kind)
 			r.Note = planNote(a)
 			results = append(results, r)
@@ -359,7 +365,7 @@ func printImport(rs []importResult, dry bool) {
 		}
 	}
 	var parts []string
-	for _, k := range []string{"created", "updated", "linked", "renamed", "unchanged", "removed", "kept", "ignored", "skipped", "invalid"} {
+	for _, k := range []string{"created", "updated", "linked", "renamed", "unchanged", "removed", "kept", "ignored", "skipped", "invalid", "clash", "gone", "need-mstudio"} {
 		if count[k] > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", count[k], k))
 		}

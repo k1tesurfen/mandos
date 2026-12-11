@@ -101,6 +101,12 @@ func TestImportUpdatesByIDAndRespectsTombstones(t *testing.T) {
 	if w.run(t, "client", "has", "acme").code == 0 {
 		t.Error("import re-created the renamed client under its team name")
 	}
+	// The admin renames it in the team file: the colleague's own name stays.
+	w.writeTeam(t, strings.Replace(strings.Replace(teamBody, "web@acme.example", "web2@acme.example", 1), "  acme:", "  acme-gmbh:", 1))
+	if r := w.run(t, "client", "import", "--no-probe"); r.code != 0 ||
+		w.run(t, "client", "has", "acme-shop").code != 0 || w.run(t, "client", "has", "acme-gmbh").code == 0 {
+		t.Errorf("team rename changed the local name:\n%s%s", r.stdout, r.stderr)
+	}
 	// Removed locally → skipped, until --include-ignored.
 	w.run(t, "client", "remove", "baker")
 	if r := w.run(t, "client", "import", "--no-probe"); !strings.Contains(r.stdout, "ignored") || w.run(t, "client", "has", "baker").code == 0 {
@@ -222,5 +228,41 @@ func TestSetupKeyAll(t *testing.T) {
 	}
 	if r := w.run(t, "client", "setup-key", "cafe"); r.code == 0 || !strings.Contains(r.stderr, "mStudio profile") {
 		t.Errorf("setup-key on an mStudio site: exit %d %q", r.code, r.stderr)
+	}
+}
+
+// --auto (the GUI's background sync): new clients and team changes arrive, every
+// decision (clash, dropped client, mStudio login) stays untouched and pending.
+func TestImportAutoAppliesOnlyWhatNeedsNoDecision(t *testing.T) {
+	w := newWorld(t) // local "acme" clashes with the team's acme
+	w.writeTeam(t, teamBody)
+	r := w.run(t, "client", "import", "--auto", "--no-probe", "--json")
+	var res []importResult
+	if err := json.Unmarshal([]byte(r.stdout), &res); err != nil || r.code != 0 {
+		t.Fatalf("auto: %v\n%s%s", err, r.stdout, r.stderr)
+	}
+	got := map[string]string{}
+	for _, x := range res {
+		got[x.Team] = x.Action
+	}
+	if got["baker"] != "created" || got["acme"] != "clash" || got["cafe"] != "need-mstudio" {
+		t.Errorf("auto result = %v", got)
+	}
+	if w.run(t, "client", "list").stdout != "acme\nbaker\n" || w.get(t, "acme", "ssh") != "u@acme.example" {
+		t.Error("auto touched the clashing local acme or created acme-team")
+	}
+	// The team changes baker and drops… nothing else: the change arrives.
+	w.writeTeam(t, strings.Replace(teamBody, "u@baker.example", "u2@baker.example", 1))
+	w.run(t, "client", "import", "--auto", "--no-probe")
+	if w.get(t, "baker", "ssh") != "u2@baker.example" {
+		t.Error("auto didn't apply the team change")
+	}
+	// A dropped client is kept and reported, never removed by --auto.
+	w.writeTeam(t, strings.SplitAfter(teamBody, "port: \"2222\"\n")[0][:strings.Index(teamBody, "  baker:")])
+	if r := w.run(t, "client", "import", "--auto", "--no-probe"); !strings.Contains(r.stdout, "gone") || w.run(t, "client", "has", "baker").code != 0 {
+		t.Errorf("auto removed or hid the dropped client:\n%s", r.stdout)
+	}
+	if r := w.run(t, "client", "import", "--auto", "--drop", "baker"); r.code == 0 {
+		t.Error("--auto with a decision flag must be refused")
 	}
 }
