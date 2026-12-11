@@ -521,7 +521,7 @@ function App() {
               {config?.admin && (
                 <li>
                   <button className={`nav-item ${view === "team" ? "active" : ""}`} onClick={goTeam} disabled={isRunning}>
-                    <span className="client-icon"><Icon name="group" /></span>
+                    <span className="client-icon"><Icon name="cloud_upload" /></span>
                     <span>Team-Datei</span>
                   </button>
                 </li>
