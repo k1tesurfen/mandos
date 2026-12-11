@@ -126,16 +126,7 @@ function App() {
   // ---- data loading -------------------------------------------------------
 
   const refreshClients = async () => {
-    try {
-      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
-      setClientList(cl);
-      setError(null);
-      // Drop a selection that has vanished (e.g. the client was removed).
-      setSelected((prev) => (prev && cl.some((c) => c.name === prev) ? prev : null));
-    } catch (err: any) {
-      setError(err.toString());
-    }
-    // Team sync, best effort — no team file / Drive unmounted simply means nothing to do.
+    // Team sync FIRST, best effort — no team file / Drive unmounted means nothing to do.
     // What needs no decision (new team clients, changed team fields) is applied right
     // away (`import --auto`); clashes and dropped clients wait for the import view.
     try {
@@ -150,7 +141,6 @@ function App() {
             log(`\n[Team] Automatisch übernommen: ${done.map((r) => r.action === "created"
               ? `${r.name} (neu)`
               : `${r.name} (${(r.changes || []).map((c) => c.Key).join(", ")})`).join("; ")}\n`);
-            setClientList(await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] }));
             setSyncTick((n) => n + 1);
           }
           plan = await dryRun();
@@ -169,6 +159,17 @@ function App() {
     } catch {
       setDrift({});
       setTeamNames({});
+    }
+    // The list AFTER the sync (`client list` would sync silently too, but then this
+    // view couldn't say what arrived or reload an open client page).
+    try {
+      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
+      setClientList(cl);
+      setError(null);
+      // Drop a selection that has vanished (e.g. the client was removed).
+      setSelected((prev) => (prev && cl.some((c) => c.name === prev) ? prev : null));
+    } catch (err: any) {
+      setError(err.toString());
     }
   };
 
