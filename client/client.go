@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -436,5 +437,23 @@ func writeDoc(path string, doc *yaml.Node) error {
 	if err := enc.Close(); err != nil {
 		return err
 	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
+	// Atomic (temp file + rename): mandos now also writes in the background (team
+	// sync before reads), and tools like wpsite read in parallel — a reader must
+	// never see a half-written registry.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".clients.*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
