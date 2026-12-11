@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RefreshCw, UserPlus, Settings, Download, Users, KeyRound } from "lucide-react";
+import Icon from "./Icon";
 import "./App.css";
 import SortSwitch, { SortMode } from "./SortSwitch";
 import ImportView from "./ImportView";
@@ -474,7 +474,7 @@ function App() {
             <div className="section-header">
               <span>KUNDEN</span>
               <button onClick={refreshClients} disabled={isRunning} className="refresh-btn" title="Kundenliste neu laden">
-                <RefreshCw size={18} strokeWidth={2} />
+                <Icon name="refresh" size={19} />
               </button>
             </div>
             {clients.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
@@ -508,20 +508,20 @@ function App() {
             <ul className="nav-list">
               <li>
                 <button className={`nav-item ${view === "import" ? "active" : ""}`} onClick={goImport} disabled={isRunning}>
-                  <span className="client-icon"><Download size={16} strokeWidth={2} /></span>
+                  <span className="client-icon"><Icon name="cloud_download" /></span>
                   <span>Vom Team importieren</span>
                 </button>
               </li>
               <li>
                 <button className={`nav-item ${view === "new" ? "active" : ""}`} onClick={goNew} disabled={isRunning}>
-                  <span className="client-icon"><UserPlus size={16} strokeWidth={2} /></span>
+                  <span className="client-icon"><Icon name="person_add" /></span>
                   <span>Neuer Kunde</span>
                 </button>
               </li>
               {config?.admin && (
                 <li>
                   <button className={`nav-item ${view === "team" ? "active" : ""}`} onClick={goTeam} disabled={isRunning}>
-                    <span className="client-icon"><Users size={16} strokeWidth={2} /></span>
+                    <span className="client-icon"><Icon name="group" /></span>
                     <span>Team-Datei</span>
                   </button>
                 </li>
@@ -529,14 +529,14 @@ function App() {
               {config?.admin && (
                 <li>
                   <button className={`nav-item ${view === "access" ? "active" : ""}`} onClick={goAccess} disabled={isRunning}>
-                    <span className="client-icon"><KeyRound size={16} strokeWidth={2} /></span>
+                    <span className="client-icon"><Icon name="key" /></span>
                     <span>Zugänge</span>
                   </button>
                 </li>
               )}
               <li>
                 <button className={`nav-item ${view === "config" ? "active" : ""}`} onClick={goConfig} disabled={isRunning}>
-                  <span className="client-icon"><Settings size={16} strokeWidth={2} /></span>
+                  <span className="client-icon"><Icon name="settings" /></span>
                   <span>Konfiguration</span>
                 </button>
               </li>
