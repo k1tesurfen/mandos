@@ -3,10 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RefreshCw, CircleUser, UserPlus, Settings, Download, Users, KeyRound } from "lucide-react";
 import "./App.css";
+import SortSwitch, { SortMode } from "./SortSwitch";
 import ImportView from "./ImportView";
 import TeamView from "./TeamView";
 import AccessView from "./AccessView";
-import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, isMstudio } from "./types";
+import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
+import TeamEntryEditor from "./TeamEntryEditor";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
 // field without it is edit-only (mandos client add has no flag for it — it's set later
@@ -48,12 +50,35 @@ const emptyRecord = (): Record<string, string> =>
 function App() {
   const [clientList, setClientList] = useState<ClientSummary[]>([]);
   const clients = clientList.map((c) => c.name);
+  // Sidebar order. "new" uses the registry's file order (= order added on this Mac);
+  // "group" puts the clients only on this Mac first, then the team's, each A–Z.
+  const [sortMode, setSortMode] = useState<SortMode>(() => {
+    try {
+      const v = localStorage.getItem("mandos.sort");
+      if (v === "az" || v === "new" || v === "group") return v;
+    } catch {}
+    return "az";
+  });
+  const chooseSort = (m: SortMode) => {
+    setSortMode(m);
+    try { localStorage.setItem("mandos.sort", m); } catch {}
+  };
+  const byName = (a: string, b: string) => a.localeCompare(b, "de");
+  const isTeamName = (n: string) => clientList.find((c) => c.name === n)?.origin === "team";
+  const shownClients =
+    sortMode === "new" ? [...clients].reverse()
+    : sortMode === "group" ? [...clients.filter((n) => !isTeamName(n)).sort(byName), ...clients.filter(isTeamName).sort(byName)]
+    : [...clients].sort(byName);
+  // Group headings, only in "group" mode and only when both groups exist.
+  const localCount = clients.filter((n) => !isTeamName(n)).length;
+  const showGroups = sortMode === "group" && localCount > 0 && localCount < clients.length;
   // Linked clients whose values differ from the team file: name → changes (from the
   // import dry run). Applied by the next import.
   const [drift, setDrift] = useState<Record<string, Change[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<View>("config");
   const [selected, setSelected] = useState<string | null>(null);
+  const sel = clientList.find((c) => c.name === selected);
 
   const [logs, setLogs] = useState<string>("");
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -75,9 +100,15 @@ function App() {
   const [cfgAdmin, setCfgAdmin] = useState<boolean>(false);
   const [addWordPress, setAddWordPress] = useState<boolean>(true);
 
-  // Rename (modal)
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [renameTo, setRenameTo] = useState<string>("");
+  // The client's name (local only — the team file never changes it) is edited in the
+  // same card as the fields. teamNames: linked client → its name in the team file.
+  const [nameDraft, setNameDraft] = useState<string>("");
+  const [teamNames, setTeamNames] = useState<Record<string, string>>({});
+  // Admin: the selected team client's entry in the team file (edited right on its page).
+  const [teamEntry, setTeamEntry] = useState<TeamEntry | null>(null);
+  // Bumped when the background sync changed clients, so the open page reloads its fields.
+  const [syncTick, setSyncTick] = useState(0);
+  const syncing = useRef(false);
 
   // Destructive confirm (remove) — type the client name
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
@@ -103,14 +134,40 @@ function App() {
     } catch (err: any) {
       setError(err.toString());
     }
-    // Drift: best effort — no team file / Drive unmounted simply means no markers.
+    // Team sync, best effort — no team file / Drive unmounted simply means nothing to do.
+    // What needs no decision (new team clients, changed team fields) is applied right
+    // away (`import --auto`); clashes and dropped clients wait for the import view.
     try {
-      const plan = await invoke<ImportRow[]>("run_json", { args: ["client", "import", "--dry-run", "--json"] });
+      const dryRun = () => invoke<ImportRow[]>("run_json", { args: ["client", "import", "--dry-run", "--json"] });
+      let plan = await dryRun();
+      if (!syncing.current && plan.some((r) => r.action === "create" || r.action === "update")) {
+        syncing.current = true;
+        try {
+          const res = await invoke<ImportRow[]>("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
+          const done = res.filter((r) => r.action === "created" || r.action === "updated");
+          if (done.length > 0) {
+            log(`\n[Team] Automatisch übernommen: ${done.map((r) => r.action === "created"
+              ? `${r.name} (neu)`
+              : `${r.name} (${(r.changes || []).map((c) => c.Key).join(", ")})`).join("; ")}\n`);
+            setClientList(await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] }));
+            setSyncTick((n) => n + 1);
+          }
+          plan = await dryRun();
+        } finally {
+          syncing.current = false;
+        }
+      }
       const d: Record<string, Change[]> = {};
-      for (const r of plan) if (r.action === "update" && r.changes?.length) d[r.name] = r.changes;
+      const tn: Record<string, string> = {};
+      for (const r of plan) {
+        if (r.action === "update" && r.changes?.length) d[r.name] = r.changes;
+        if ((r.action === "update" || r.action === "unchanged") && r.team_name) tn[r.name] = r.team_name;
+      }
       setDrift(d);
+      setTeamNames(tn);
     } catch {
       setDrift({});
+      setTeamNames({});
     }
   };
 
@@ -141,6 +198,21 @@ function App() {
     }
   };
 
+  // Team changes arrive while the app is open, too: re-sync when the window comes back
+  // to the front (at most every 15 s — Drive is a file read, but no need to hammer it).
+  const refreshRef = useRef(refreshClients);
+  refreshRef.current = refreshClients;
+  useEffect(() => {
+    let last = Date.now();
+    const onFocus = () => {
+      if (Date.now() - last < 15000) return;
+      last = Date.now();
+      refreshRef.current();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
   useEffect(() => {
     refreshClients();
     loadConfig();
@@ -162,7 +234,8 @@ function App() {
   // fresh values, so a just-added client isn't queried before `client add` completes.
   useEffect(() => {
     if (view === "client" && selected && !isRunning) loadClientFields(selected);
-  }, [selected, view, isRunning]);
+  }, [selected, view, isRunning, syncTick]);
+  useEffect(() => { setNameDraft(selected || ""); }, [selected]);
 
   // Backend event stream (logs + finished). The `cancelled` guard prevents the
   // classic React.StrictMode double-listener (which doubles every logged line).
@@ -211,22 +284,57 @@ function App() {
     const was = (orig[f.key] || "").trim();
     if (cur !== was) changed[f.key] = cur;
   }
-  const dirty = Object.keys(changed).length > 0;
-  const requiredOk = (fields.ssh || "").trim() !== "";
+  // Team clients: the access fields belong to the team file (read-only here, admins
+  // change them in "Team-Datei"); only the name is the colleague's own.
+  const isTeamClient = sel?.origin === "team";
+  const newName = nameDraft.trim();
+  const nameChanged = !!selected && newName !== selected;
+  const nameOk = !nameChanged || (NAME_RE.test(newName) && !clients.includes(newName));
+  const fieldsDirty = !isTeamClient && Object.keys(changed).length > 0;
+  const dirty = nameChanged || fieldsDirty;
+  const requiredOk = isTeamClient || (fields.ssh || "").trim() !== "";
 
   const saveClient = async () => {
-    if (!selected || !dirty || !requiredOk || isRunning) return;
+    if (!selected || !dirty || !requiredOk || !nameOk || isRunning) return;
     setIsRunning(true);
+    let name = selected;
     try {
-      const summary = await invoke<string>("save_client", { name: selected, changes: changed });
-      log(`\n${summary}\n`);
-      await loadClientFields(selected);
+      if (nameChanged) {
+        log(await invoke<string>("run_sync", { args: ["client", "rename", selected, newName] }));
+        name = newName;
+        setSelected(name);
+      }
+      if (fieldsDirty) {
+        const summary = await invoke<string>("save_client", { name, changes: changed });
+        log(`\n${summary}\n`);
+      }
+      await loadClientFields(name);
       await refreshClients();
     } catch (err: any) {
       log(`\n[Fehler] Speichern fehlgeschlagen: ${err}\n`);
     } finally {
       setIsRunning(false);
     }
+  };
+  const resetClient = () => { setFields(orig); setNameDraft(selected || ""); };
+
+  // Admins edit a team client's access fields right here — written to the team file
+  // (for everyone), then pulled into this Mac's list at once.
+  const adminEditsTeam = isTeamClient && !!config?.admin;
+  const loadTeamEntry = async () => {
+    if (!adminEditsTeam || !sel?.id) { setTeamEntry(null); return; }
+    try {
+      const es = await invoke<TeamEntry[]>("run_json", { args: ["team", "list", "--json"] });
+      setTeamEntry(es.find((e) => e.id === sel.id) || null);
+    } catch {
+      setTeamEntry(null);
+    }
+  };
+  useEffect(() => { if (view === "client") loadTeamEntry(); }, [view, sel?.id, adminEditsTeam]);
+  const teamSaved = async () => {
+    await refreshClients();
+    await loadTeamEntry();
+    if (selected) await loadClientFields(selected);
   };
 
   const checkCloud = async () => {
@@ -254,15 +362,6 @@ function App() {
     setConfirmInput("");
     if (selected === name) setSelected(null);
     await runStream(["client", "remove", name]);
-  };
-
-  const renameOk = NAME_RE.test(renameTo) && !clients.includes(renameTo);
-  const doRename = async () => {
-    if (!renaming || !renameOk) return;
-    const to = renameTo;
-    setRenaming(null);
-    await runStream(["client", "rename", renaming, to]);
-    setSelected(to);
   };
 
   // ---- new client ----------------------------------------------------------
@@ -315,7 +414,6 @@ function App() {
   const goImport = () => { if (!isRunning) { setView("import"); } };
   const goTeam = () => { if (!isRunning) { setView("team"); } };
   const goAccess = () => { if (!isRunning) { setView("access"); } };
-  const sel = clientList.find((c) => c.name === selected);
 
   // ---- header text ---------------------------------------------------------
 
@@ -378,9 +476,13 @@ function App() {
                 <RefreshCw size={18} strokeWidth={2} />
               </button>
             </div>
+            {clients.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
             <ul className="nav-list">
-              {clients.map((name) => (
+              {shownClients.map((name, i) => (
                 <li key={name}>
+                  {showGroups && (i === 0 || i === localCount) && (
+                    <div className="group-heading">{i === 0 ? "Eigene" : "Team"}</div>
+                  )}
                   <button
                     className={`nav-item ${view === "client" && selected === name ? "active" : ""}`}
                     onClick={() => selectClient(name)}
@@ -485,25 +587,83 @@ function App() {
               <div className="detail-card">
                 <div className="detail-card-title">
                   Stammdaten
-                  <span className={`origin-badge ${sel?.origin === "team" ? "team" : "local"}`}>{sel?.origin === "team" ? "aus dem Team" : "nur lokal"}</span>
+                  <span className={`origin-badge ${isTeamClient ? "team" : "local"}`}>{isTeamClient ? "aus dem Team" : "nur lokal"}</span>
                 </div>
                 {sel?.id && <p className="form-hint mono small">ID {sel.id}</p>}
-                {sel?.origin === "team" && <p className="form-hint">Felder, die das Team setzt, überschreibt der nächste Import wieder.</p>}
                 <div className="field-grid">
-                  {FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
+                  <label className="field-row">
+                    <span className="field-label">Name<em className="req">*</em></span>
+                    <input
+                      className="field-input"
+                      type="text"
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                    />
+                    {!nameOk ? (
+                      <span className="field-hint error">
+                        {NAME_RE.test(newName) ? `„${newName}“ ist bereits vergeben.` : "Nur Kleinbuchstaben, Ziffern und Bindestriche (nicht am Anfang/Ende)."}
+                      </span>
+                    ) : (
+                      <span className="field-hint">
+                        {isTeamClient
+                          ? `Dein eigener Name für diesen Kunden – gilt nur bei dir, der Team-Import ändert ihn nie.${teamNames[selected] && teamNames[selected] !== selected ? ` Im Team heißt er „${teamNames[selected]}“.` : ""}`
+                          : "Nur bei dir. Die ID bleibt – wpsite-Daten bleiben verknüpft."}
+                      </span>
+                    )}
+                  </label>
+                  {isTeamClient && adminEditsTeam && teamEntry
+                    ? null
+                    : isTeamClient
+                    ? FIELDS.flatMap((f) => [
+                        <div className="field-row" key={f.key}>
+                          <span className="field-label">{f.label}</span>
+                          <span className={`field-value ${fields[f.key] ? "" : "empty"}`}>{fields[f.key] || "—"}</span>
+                        </div>,
+                        ...(f.key === "ssh" && sel?.port ? [
+                          <div className="field-row" key="port">
+                            <span className="field-label">SSH-Port</span>
+                            <span className="field-value">{sel.port}</span>
+                          </div>,
+                        ] : []),
+                      ])
+                    : FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
                 </div>
+                {isTeamClient && !(adminEditsTeam && teamEntry) && (
+                  <p className="form-hint team-managed">
+                    {adminEditsTeam
+                      ? "Zugangsdaten kommen aus der Team-Datei – die ist gerade nicht erreichbar (Drive eingehängt?), deshalb hier nur zum Ansehen."
+                      : "Zugangsdaten kommen aus der Team-Datei und werden von einem Admin gepflegt. Änderungen kommen automatisch bei dir an."}
+                  </p>
+                )}
                 {!requiredOk && <span className="form-hint error">Das SSH-Ziel darf nicht leer sein.</span>}
                 <div className="detail-actions">
-                  <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || isRunning}>
+                  <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || !nameOk || isRunning}>
                     Speichern
                   </button>
                   {dirty && (
-                    <button className="btn-cancel" onClick={() => setFields(orig)} disabled={isRunning}>
+                    <button className="btn-cancel" onClick={resetClient} disabled={isRunning}>
                       Zurücksetzen
                     </button>
                   )}
                 </div>
               </div>
+
+              {isTeamClient && adminEditsTeam && teamEntry && (
+                <div className="detail-card">
+                  <div className="detail-card-title">
+                    Zugangsdaten
+                    <span className="origin-badge team">Team-Datei – gilt für alle</span>
+                  </div>
+                  <p className="form-hint">
+                    Du bist Admin: Änderungen hier landen in der Team-Datei, bei dir sofort und bei allen anderen automatisch, sobald ihr mandos geöffnet oder wieder nach vorne geholt wird.
+                    {teamEntry.name !== selected && ` Im Team heißt der Kunde „${teamEntry.name}“.`}
+                  </p>
+                  <TeamEntryEditor entry={teamEntry} isRunning={isRunning} log={log} onSaved={teamSaved} />
+                </div>
+              )}
 
               <div className="actions-grid">
                 <button className="action-card" onClick={() => runStream(["client", "setup-key", selected])} disabled={isRunning || isMstudio(sel?.ssh)}>
@@ -530,14 +690,6 @@ function App() {
                     <span className="action-cmd">mandos cloud path/available</span>
                   </div>
                   <p className="action-desc">Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist.</p>
-                </button>
-
-                <button className="action-card" onClick={() => { setRenaming(selected); setRenameTo(selected); }} disabled={isRunning}>
-                  <div className="action-card-header">
-                    <span className="action-title">Umbenennen</span>
-                    <span className="action-cmd">mandos client rename</span>
-                  </div>
-                  <p className="action-desc">Gibt dem Kunden bei dir einen anderen Namen. Die ID bleibt – Team-Verknüpfung und wpsite-Daten bleiben erhalten.</p>
                 </button>
 
                 <button
@@ -608,7 +760,7 @@ function App() {
           )}
 
           {view === "team" && config?.admin && (
-            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} />
+            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} onChanged={refreshClients} />
           )}
 
           {view === "access" && config?.admin && (
@@ -720,26 +872,6 @@ function App() {
           </div>
         </section>
       </main>
-
-      {renaming && (
-        <div className="modal-backdrop" onClick={() => setRenaming(null)}>
-          <div className="confirm-overlay" onClick={(e) => e.stopPropagation()}>
-            <div className="confirm-card">
-              <h3>Kunde umbenennen</h3>
-              <p className="confirm-desc">Nur dein lokaler Name ändert sich. Die ID bleibt, damit bleiben Team-Verknüpfung und wpsite-Daten erhalten.</p>
-              <div className="confirm-form">
-                <label htmlFor="rename-input">Neuer Name für <strong>{renaming}</strong>:</label>
-                <input id="rename-input" type="text" value={renameTo} onChange={(e) => setRenameTo(e.target.value)} autoFocus spellCheck={false} />
-                {renameTo !== renaming && !renameOk && <span className="field-hint error">Ungültig oder schon vergeben.</span>}
-                <div className="confirm-buttons">
-                  <button className="btn-cancel" onClick={() => setRenaming(null)}>Abbrechen</button>
-                  <button className="btn-primary" onClick={doRename} disabled={!renameOk}>Umbenennen</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Remove confirmation overlay */}
       {confirmRemove && (

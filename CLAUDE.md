@@ -60,7 +60,13 @@ atomically (Drive has no locking). Matching is by `id` (UUID, immutable, minted 
 team file, never resurrect a tombstoned id (`ignored_team_ids`), and never prompt without
 a terminal — the GUI passes its decisions as `--link/--as/--drop`. mStudio targets are
 `<mstudio_user>@<team's mstudio part>` (two `@`; `remote.IsMstudio`); their keys live in
-the user's mStudio profile, so `setup-key` refuses them. wpsite ≥ 0.2.0 keys its registry
+the user's mStudio profile, so `setup-key` refuses them. In the GUI a team client's access
+fields are read-only for colleagues (only the local name is editable, inline in its
+form); admins edit them on the client's page through `TeamEntryEditor` (= `team edit`,
+dry-run preview first). The GUI runs `client import --auto` on start/focus/after team
+edits: it applies only Create/Update and leaves every decision (clash, gone, mStudio
+login) pending — never extend it to decide. `client set` on the CLI stays unrestricted
+(contract) — the next import corrects it anyway. wpsite ≥ 0.2.0 keys its registry
 and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
 
 ## People and keys (`mandos team person|people|keys`, GUI "Zugänge")

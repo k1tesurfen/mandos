@@ -1,27 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ClientSummary, NAME_RE, RunStream, TeamEntry } from "./types";
+import TeamEntryEditor, { TEAM_FIELDS } from "./TeamEntryEditor";
 
 // TEAM (admins only — `admin: true` in the local settings): the team file colleagues
 // import from. Every change goes through `mandos team …`, which refuses to write if
 // the file changed meanwhile (Drive has no locking).
 
-const TEAM_FIELDS: { key: keyof TeamEntry; label: string; placeholder: string }[] = [
-  { key: "ssh", label: "SSH-Ziel (Agenturserver)", placeholder: "konto@server.de" },
-  { key: "mstudio", label: "mStudio-Ziel (ohne Login)", placeholder: "a-xxxxxx@ssh.cluster.project.host" },
-  { key: "port", label: "Port (nur wenn ≠ 22)", placeholder: "" },
-  { key: "wp_root", label: "WordPress-Verzeichnis", placeholder: "/html/wordpress" },
-  { key: "domain", label: "Live-Domain", placeholder: "beispiel.de" },
-  { key: "cloud_folder", label: "Cloud-Projektordner", placeholder: "beispiel.de" },
-];
-
-const FIELD_LABEL: Record<string, string> = {
-  ssh: "SSH-Ziel", mstudio: "mStudio-Ziel", port: "Port", wp_root: "WordPress-Verzeichnis",
-  domain: "Live-Domain", cloud_folder: "Cloud-Projektordner",
-};
-
-// One line of `mandos team edit --json` (Go struct, so capitalised keys).
-interface Change { Key: string; From: string; To: string; }
 
 type Draft = Record<string, string>;
 const emptyDraft = (): Draft => Object.fromEntries(TEAM_FIELDS.map((f) => [f.key, ""]));
@@ -31,23 +16,20 @@ interface Props {
   isRunning: boolean;
   clients: ClientSummary[];
   log: (s: string) => void;
+  onChanged: () => void | Promise<void>; // a team edit was written: the app pulls it in
 }
 
-export default function TeamView({ runStream, isRunning, clients, log }: Props) {
+export default function TeamView({ runStream, isRunning, clients, log, onChanged }: Props) {
   const [entries, setEntries] = useState<TeamEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null); // team name, or "+new"
   const [draft, setDraft] = useState<Draft>(emptyDraft());
-  const [orig, setOrig] = useState<Draft>(emptyDraft());
   const [newName, setNewName] = useState("");
   const [kind, setKind] = useState<"ssh" | "mstudio">("ssh");
   const [noWP, setNoWP] = useState(false);
   const [rename, setRename] = useState("");
   const [confirm, setConfirm] = useState("");
   const [publish, setPublish] = useState("");
-  const [origKind, setOrigKind] = useState<"ssh" | "mstudio">("ssh");
-  const [preview, setPreview] = useState<Change[] | null>(null); // dry-run result, awaiting confirm
-  const [editError, setEditError] = useState<string | null>(null);
 
   const load = async () => {
     try {
@@ -59,59 +41,11 @@ export default function TeamView({ runStream, isRunning, clients, log }: Props) 
   };
   useEffect(() => { if (!isRunning) load(); }, [isRunning]);
 
-  const pick = (e: TeamEntry) => {
-    const d = emptyDraft();
-    for (const f of TEAM_FIELDS) d[f.key] = String(e[f.key] || "");
-    const k = e.mstudio ? "mstudio" : "ssh";
-    setSel(e.name); setDraft(d); setOrig(d); setRename(e.name); setConfirm("");
-    setKind(k); setOrigKind(k); setNoWP(!e.wp_root); setPreview(null); setEditError(null);
-  };
-  // Any edit invalidates a shown preview — the user confirms exactly what is written.
-  const editDraft = (key: string, v: string) => { setDraft({ ...draft, [key]: v }); setPreview(null); setEditError(null); };
+  const pick = (e: TeamEntry) => { setSel(e.name); setRename(e.name); setConfirm(""); };
+  const saved = async () => { await load(); await onChanged(); };
   const current = entries.find((e) => e.name === sel);
   const missingIDs = entries.filter((e) => !e.id).length;
   const localOnly = clients.filter((c) => c.origin !== "team");
-
-  // Saving a team entry = ONE `mandos team edit` (all fields in one checked write, all
-  // or nothing). First a dry run shows exactly what changes; only "Bestätigen" writes.
-  const t = (k: string) => (draft[k] || "").trim();
-  const o = (k: string) => (orig[k] || "").trim();
-  const editArgs = (): string[] => {
-    const a: string[] = [];
-    if (kind !== origKind || t(kind) !== o(kind)) a.push(`--${kind}`, t(kind));
-    if (kind === "ssh" && t("port") !== o("port")) a.push("--port", t("port"));
-    if (noWP) { if (o("wp_root") !== "") a.push("--no-wordpress"); }
-    else if (t("wp_root") !== o("wp_root")) a.push("--wp-root", t("wp_root"));
-    if (t("domain") !== o("domain")) a.push("--domain", t("domain"));
-    if (t("cloud_folder") !== o("cloud_folder")) a.push("--cloud-folder", t("cloud_folder"));
-    return a;
-  };
-  const editValid = t(kind) !== "" && (noWP || t("wp_root").startsWith("/"));
-  const editDirty = editArgs().length > 0;
-
-  const review = async () => {
-    if (!sel || !editDirty) return;
-    try {
-      setPreview(await invoke<Change[]>("run_json", { args: ["team", "edit", sel, ...editArgs(), "--dry-run", "--json"] }));
-      setEditError(null);
-    } catch (e: any) {
-      setPreview(null);
-      setEditError(String(e));
-    }
-  };
-  const save = async () => {
-    if (!sel || !preview) return;
-    try {
-      log(await invoke<string>("run_sync", { args: ["team", "edit", sel, ...editArgs()] }));
-    } catch (e: any) {
-      log(String(e));
-      setEditError(String(e));
-      return;
-    }
-    await load();
-    const e = (await invoke<TeamEntry[]>("run_json", { args: ["team", "list", "--json"] })).find((x) => x.name === sel);
-    if (e) pick(e);
-  };
 
   const addReady = NAME_RE.test(newName) && !entries.some((e) => e.name === newName) &&
     (draft[kind] || "").trim() !== "" && (noWP || (draft.wp_root || "").startsWith("/"));
@@ -190,56 +124,7 @@ export default function TeamView({ runStream, isRunning, clients, log }: Props) 
           <div className="detail-card-title">Team-Eintrag: {current.name}</div>
           {current.problem && <p className="form-hint error">{current.problem}</p>}
           <p className="form-hint mono small">ID {current.id || "—"}</p>
-          <div className="field-grid">
-            <div className="field-row">
-              <span className="field-label">Server-Art</span>
-              <div className="decision">
-                <label><input type="radio" checked={kind === "ssh"} onChange={() => { setKind("ssh"); setPreview(null); }} /> Agenturserver (ein Konto für alle)</label>
-                <label><input type="radio" checked={kind === "mstudio"} onChange={() => { setKind("mstudio"); setPreview(null); }} /> mittwald mStudio (jeder mit eigenem Login)</label>
-              </div>
-              {kind !== origKind && (
-                <span className="field-hint">Die Server-Art wechselt. Die ID bleibt; Kolleg:innen bekommen das neue Ziel beim nächsten Import.
-                  {kind === "mstudio" && o("port") !== "" && " Der Port fällt weg (mStudio nutzt immer 22)."}</span>
-              )}
-            </div>
-            {TEAM_FIELDS.filter((f) => f.key !== (kind === "ssh" ? "mstudio" : "ssh") && !(kind === "mstudio" && f.key === "port") && !(noWP && f.key === "wp_root")).map((f) => (
-              <label className="field-row" key={f.key}>
-                <span className="field-label">{f.label}</span>
-                <input className="field-input" value={draft[f.key]} placeholder={f.placeholder} spellCheck={false}
-                  onChange={(e) => editDraft(f.key, e.target.value)} />
-              </label>
-            ))}
-          </div>
-          <label className="checkbox-row"><input type="checkbox" checked={noWP} onChange={(e) => { setNoWP(e.target.checked); setPreview(null); }} /><span>Keine WordPress-Seite</span></label>
-          {editError && <p className="form-hint error">{editError}</p>}
-          {preview === null ? (
-            <div className="detail-actions">
-              <button className="btn-primary" onClick={review} disabled={isRunning || !editDirty || !editValid}>Speichern …</button>
-              {editDirty && <button className="btn-cancel" onClick={() => current && pick(current)} disabled={isRunning}>Verwerfen</button>}
-            </div>
-          ) : (
-            <div className="change-preview">
-              <p className="form-hint">{preview.length === 0 ? "Nichts zu ändern." : "Diese Änderungen werden in die Team-Datei geschrieben (alle zusammen oder keine):"}</p>
-              {preview.length > 0 && (
-                <table className="plan-table">
-                  <tbody>
-                    {preview.map((c) => (
-                      <tr key={c.Key}>
-                        <td>{FIELD_LABEL[c.Key] || c.Key}</td>
-                        <td className="mono small">{c.From || "—"}</td>
-                        <td>→</td>
-                        <td className="mono small">{c.To || <em className="muted">entfernt</em>}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-              <div className="detail-actions">
-                <button className="btn-primary" onClick={save} disabled={isRunning || preview.length === 0}>Bestätigen</button>
-                <button className="btn-cancel" onClick={() => setPreview(null)} disabled={isRunning}>Zurück</button>
-              </div>
-            </div>
-          )}
+          <TeamEntryEditor entry={current} isRunning={isRunning} log={log} onSaved={saved} />
           <div className="field-grid">
             <label className="field-row">
               <span className="field-label">Team-Name ändern (die ID bleibt)</span>

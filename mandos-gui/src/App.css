@@ -754,10 +754,13 @@ body {
   border-radius: var(--radius-pill);
   text-transform: uppercase;
 }
-.origin-badge.team { background: oklch(0.45 0.08 250); color: var(--color-white); }
-.origin-badge.local { background: oklch(0.42 0 0); color: var(--text-on-dark-muted); }
+/* Sidebar: team = grey pill a step lighter than the sidebar; local = outline only. */
+.origin-badge.team { background: oklch(0.34 0 0); color: var(--text-on-dark); }
+.origin-badge.local { background: transparent; outline: 1px solid rgba(255, 255, 255, 0.18); outline-offset: -1px; color: var(--text-on-dark-muted); }
+/* Light workspace (client page, cards): team = the main dark with white text. */
 .detail-card-title .origin-badge { margin-left: 10px; vertical-align: middle; }
-.detail-card-title .origin-badge.local { background: var(--color-gray-100); color: var(--text-on-light-muted); }
+.detail-card-title .origin-badge.team { background: var(--color-main); color: var(--color-white); }
+.detail-card-title .origin-badge.local { background: var(--color-gray-100); outline: none; color: var(--text-on-light-muted); }
 .drift-dot {
   width: 8px; height: 8px; border-radius: 50%;
   background: var(--color-accent); flex-shrink: 0; margin-left: 6px;
@@ -772,7 +775,7 @@ body {
 .plan-table.selectable tr:hover td, .plan-table tr.selected td { background: var(--color-off-white); }
 .pill { display: inline-block; white-space: nowrap; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: var(--radius-pill); background: var(--color-gray-100); }
 .pill-create { background: oklch(0.88 0.08 150); }
-.pill-update { background: oklch(0.88 0.08 250); }
+.pill-update { background: var(--color-main); color: var(--color-white); }
 .pill-clash, .pill-gone, .pill-need-mstudio { background: oklch(0.9 0.09 80); }
 .pill-invalid { background: var(--color-danger-bg); }
 .decision { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
@@ -794,6 +797,113 @@ body {
 .key-input { font-size: 12px; resize: vertical; word-break: break-all; }
 .access-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin: 6px 0 10px; }
 .change-add { color: oklch(0.5 0.13 150); font-weight: 600; }
-.change-adopt { color: oklch(0.5 0.1 250); font-weight: 600; }
+.change-adopt { color: var(--color-main); font-weight: 600; }
 .change-remove { color: var(--color-danger); font-weight: 600; }
 .pill-unchanged { background: var(--color-gray-100); }
+
+/* Sidebar sort switch: dark track, white thumb sliding to the active option (like the
+ * selected client). */
+.sort-switch {
+  position: relative;
+  display: flex;
+  margin: 0 4px 4px;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background-color: rgba(255, 255, 255, 0.08);
+  isolation: isolate;
+}
+
+.sort-switch button {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  padding: 6px 12px;
+  border: none;
+  background: none;
+  border-radius: var(--radius-pill);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-on-dark-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.25s;
+}
+
+.sort-switch button:hover:not(.on) {
+  color: var(--color-white);
+}
+
+.sort-switch button.on {
+  color: var(--color-main);
+}
+
+.sort-thumb {
+  position: absolute;
+  z-index: 0;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-white);
+  transition: transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1), width 0.3s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+
+/* Team client: access fields belong to the team file — shown, not editable. */
+.field-value {
+  padding: 9px 14px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(0, 0, 0, 0.04);
+  color: var(--text-on-light);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.field-value.empty { color: var(--text-on-light-muted); }
+.form-hint.team-managed { margin-top: 4px; }
+
+/* No system blue anywhere: radios and checkboxes take the main dark. */
+input[type="radio"], input[type="checkbox"] { accent-color: var(--color-main); }
+/* …and the keyboard focus ring: dark on the workspace, white on the dark sidebar. */
+:focus-visible { outline-color: var(--color-main); }
+.sidebar :focus-visible { outline-color: var(--color-white); }
+/* Radios drawn by hand: macOS renders a dark accent-colour radio as a bare dot. */
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(0, 0, 0, 0.35);
+  background: var(--color-white);
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+input[type="radio"]::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-white);
+  transform: scale(0);
+  transition: transform 0.15s;
+}
+input[type="radio"]:checked { background: var(--color-main); border-color: var(--color-main); }
+input[type="radio"]:checked::before { transform: scale(1); }
+input[type="radio"]:hover:not(:checked) { border-color: var(--color-main); }
+input[type="radio"]:focus-visible { outline: 2px solid var(--color-main); outline-offset: 2px; }
+
+/* Sidebar "Gruppiert": small headings between own and team clients. */
+.group-heading {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-on-dark-muted);
+  padding: 10px 18px 4px;
+}

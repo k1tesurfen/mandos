@@ -71,7 +71,18 @@ mandos client setup-key --all            # your key onto every agenturserver lac
 From then on your connections are yours: `client add/edit/rename/remove` change only
 your `clients.yml`. Re-run `mandos client import` whenever the team file changed — it
 adds new sites, updates the fields the team sets (the port always follows the team's target), asks about sites the team dropped and
-never brings back a client you removed (`--include-ignored` does).
+never brings back a client you removed (`--include-ignored` does). Your name for a client
+is yours: the import never changes it, not even when the team renames the entry.
+
+The app keeps itself in sync: whenever it starts or comes back to the front, it applies
+what needs no decision (`mandos client import --auto`: new team clients, changed team
+fields). Name clashes and clients the team dropped still wait in *Vom Team importieren*.
+
+A team client's access fields (SSH target, port, WordPress path, domain, Drive folder)
+belong to the team file: colleagues see them read-only; admins edit them right on the
+client's page, which writes the team file (one checked `mandos team edit`) and pulls the
+change in at once. Only the name is per person, edited in the same form. Clients that
+exist only on your Mac stay fully editable.
 
 See `mandos.yml.example` (local) and `mandos.team.yml.example` (team). Full schema in
 [`docs/schema.md`](docs/schema.md).
