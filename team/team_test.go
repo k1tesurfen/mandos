@@ -3,6 +3,7 @@ package team
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -120,5 +121,25 @@ func TestFreeName(t *testing.T) {
 	taken := map[string]bool{"a-team": true, "a-team-2": true}
 	if n := FreeName("a-team", func(s string) bool { return taken[s] }); n != "a-team-3" {
 		t.Errorf("FreeName = %q", n)
+	}
+}
+
+// Every write marks the file as mandos-managed, once, keeping the existing comments.
+func TestWriteAddsManagedHeaderOnce(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "team.yml")
+	os.WriteFile(f, []byte("# old header\nclients:\n  zeta:\n    id: "+idA+"\n    ssh: u@zeta\n"), 0o644)
+	if _, err := Modify(f, "zeta", map[string]string{"domain": "zeta.de"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Modify(f, "zeta", map[string]string{"domain": "zeta.com"}, false); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(f)
+	s := string(b)
+	if strings.Count(s, ManagedMarker) != 1 || !strings.HasPrefix(s, "# "+ManagedMarker) || !strings.Contains(s, "# old header") {
+		t.Errorf("header:\n%s", s)
+	}
+	if es, err := Load(f); err != nil || len(es) != 1 || es[0].Domain != "zeta.com" {
+		t.Errorf("reload: %v %+v", err, es)
 	}
 }

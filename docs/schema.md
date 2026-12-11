@@ -62,6 +62,9 @@ clients:
     cloud_folder: example.de
 ```
 
+**Never edit the team file by hand** — only through `mandos team …` or the app (admins).
+mandos puts a "Managed by mandos" header on it with its first write.
+
 Exactly one of `ssh` / `mstudio`. `mandos team …` refuses any write that would break
 that, and any key outside these.
 

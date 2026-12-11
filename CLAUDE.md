@@ -55,7 +55,8 @@ Every colleague's clients live in their OWN `~/.config/mandos/clients.yml` (pack
 `client`; `config.ClientsPath`). The team file on Drive (`team_config`) is only the source
 of `client import` (package `team`: `Load` + the pure `Plan`), and only `mandos team …`
 writes it — through `team.edit`, which re-stats before writing and replaces the file
-atomically (Drive has no locking). Matching is by `id` (UUID, immutable, minted by
+atomically (Drive has no locking). Rule (user decision 2026-12): nobody edits the team
+file by hand — CLI or GUI only; every write adds the `ManagedMarker` header once. Matching is by `id` (UUID, immutable, minted by
 `fillIDs`), never by name: names are local and renamable. Import must never write the
 team file, never resurrect a tombstoned id (`ignored_team_ids`), and never prompt without
 a terminal — the GUI passes its decisions as `--link/--as/--drop`. mStudio targets are

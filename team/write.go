@@ -92,7 +92,7 @@ func editTop(path string, fn func(top *yaml.Node) error) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if _, err := tmp.Write(withManagedHeader(buf.Bytes())); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -101,6 +101,22 @@ func editTop(path string, fn func(top *yaml.Node) error) error {
 	}
 	_ = os.Chmod(tmp.Name(), before.Mode().Perm())
 	return os.Rename(tmp.Name(), path)
+}
+
+// ManagedMarker heads every team file mandos has written: the file is changed only
+// through mandos (CLI `mandos team …` or the app), never by hand — hand edits bypass
+// the validation, the dry-run preview and the concurrency check.
+const ManagedMarker = "Managed by mandos"
+
+const managedHeader = "# " + ManagedMarker + " — change it ONLY with `mandos team …` or the mandos app\n" +
+	"# (admins: Team-Datei, a client's page, Zugänge). Never edit this file by hand.\n#\n"
+
+// withManagedHeader puts the marker on top of out unless it's already there.
+func withManagedHeader(out []byte) []byte {
+	if bytes.Contains(out, []byte(ManagedMarker)) {
+		return out
+	}
+	return append([]byte(managedHeader), out...)
 }
 
 // AssignIDs gives every entry without an id a fresh one. Returns the names it changed.

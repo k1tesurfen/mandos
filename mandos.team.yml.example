@@ -6,8 +6,10 @@
 # ~/.config/mandos/clients.yml. Import matches entries by `id` (never by name — people
 # may rename clients locally); team-set fields overwrite on re-import, fields left out
 # here stay local. Change this file with `mandos team …` (admins) — every write checks
-# that the file didn't change meanwhile (Drive has no locking). Hand edits are fine;
-# run `mandos team assign-ids` after adding entries by hand.
+# that the file didn't change meanwhile (Drive has no locking). RULE: never edit it by
+# hand — only `mandos team …` or the mandos app (admins). That way every change is
+# validated, previewed and checked against concurrent writes; mandos marks the file
+# "Managed by mandos" on its first write.
 #
 # ACCESS fields only — mandos is the keyholder. Tool settings (WordPress, backups,
 # maintenance) live in each tool's own registry, keyed by the same id.
