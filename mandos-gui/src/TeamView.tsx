@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ClientSummary, NAME_RE, RunStream, TeamEntry } from "./types";
+import { ClientSummary, ImportRow, NAME_RE, RunStream, TeamEntry } from "./types";
 import TeamEntryEditor, { TEAM_FIELDS } from "./TeamEntryEditor";
 
 // TEAM (admins only — `admin: true` in the local settings): the team file colleagues
@@ -31,6 +31,9 @@ export default function TeamView({ runStream, isRunning, clients, log, onChanged
   const [confirm, setConfirm] = useState("");
   const [publish, setPublish] = useState("");
 
+  // Per team id: this Mac's import plan action — so the list can flag the entries that
+  // did NOT arrive here (removed by you, name clash, no mStudio login). Normal = no pill.
+  const [planById, setPlanById] = useState<Record<string, ImportRow>>({});
   const load = async () => {
     try {
       setEntries(await invoke<TeamEntry[]>("run_json", { args: ["team", "list", "--json"] }));
@@ -38,9 +41,27 @@ export default function TeamView({ runStream, isRunning, clients, log, onChanged
     } catch (e: any) {
       setError(String(e));
     }
+    try {
+      const plan = await invoke<ImportRow[]>("run_json", { args: ["client", "import", "--dry-run", "--json"] });
+      setPlanById(Object.fromEntries(plan.filter((r) => r.id).map((r) => [r.id as string, r])));
+    } catch {
+      setPlanById({});
+    }
   };
   useEffect(() => { if (!isRunning) load(); }, [isRunning]);
 
+  // Only exceptions get a pill: normally every team client is on this Mac (the app
+  // syncs by itself), so "bei dir" on every row said nothing.
+  const status = (e: TeamEntry) => {
+    if (e.problem) return <span className="pill pill-invalid" title={e.problem}>Fehler im Eintrag</span>;
+    switch (e.id ? planById[e.id]?.action : undefined) {
+      case "ignored": return <span className="pill pill-gone" title="Du hast diesen Kunden bei dir entfernt. „Vom Team importieren“ kann ihn zurückholen.">von dir entfernt</span>;
+      case "clash": return <span className="pill pill-clash" title="Bei dir gibt es schon einen anderen Kunden mit diesem Namen – entscheide in „Vom Team importieren“.">Namenskonflikt</span>;
+      case "need-mstudio": return <span className="pill pill-need-mstudio" title="mStudio-Kunde: trag deinen mStudio-Login in der Konfiguration ein.">mStudio-Login fehlt</span>;
+      case "create": return <span className="pill pill-create" title="Kommt mit dem nächsten automatischen Abgleich.">noch nicht bei dir</span>;
+    }
+    return null;
+  };
   const pick = (e: TeamEntry) => { setSel(e.name); setRename(e.name); setConfirm(""); };
   const saved = async () => { await load(); await onChanged(); };
   const current = entries.find((e) => e.name === sel);
@@ -78,7 +99,7 @@ export default function TeamView({ runStream, isRunning, clients, log, onChanged
               <tr key={e.name} className={sel === e.name ? "selected" : ""} onClick={() => pick(e)}>
                 <td><strong>{e.name}</strong>{e.local_name && e.local_name !== e.name && <span className="muted"> (bei dir: {e.local_name})</span>}</td>
                 <td className="mono small">{e.mstudio ? `mStudio: ${e.mstudio}` : e.ssh}</td>
-                <td>{e.problem ? <span className="pill pill-invalid" title={e.problem}>Problem</span> : e.local_name ? <span className="pill pill-unchanged">bei dir</span> : <span className="pill pill-create">nicht bei dir</span>}</td>
+                <td>{status(e)}</td>
               </tr>
             ))}
           </tbody>
