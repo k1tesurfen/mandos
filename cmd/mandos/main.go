@@ -82,6 +82,10 @@ func cmdClient(args []string) {
 	} else if len(args) > 1 {
 		helpIfFirst(args[1:], "client remove")
 	}
+	switch args[0] {
+	case "list", "find", "get", "has", "name", "setup-key", "edit":
+		teamSync() // read with the current team data (silent, cheap, never fails)
+	}
 	if args[0] != "import" {
 		setupHint()
 	}
@@ -480,6 +484,7 @@ func cmdSSH(args []string) {
 		die("usage: mandos ssh <name> [--] <command> [args…] (try: mandos ssh --help)")
 	}
 	helpIfFirst(args, "ssh") // only BEFORE the name: `ssh acme -- --help` goes to the server
+	teamSync()
 	setupHint()
 	name := args[0]
 	rest := args[1:]
@@ -556,6 +561,7 @@ func cmdWP(args []string) {
 		die("usage: mandos wp <name> [--] <wp-cli args…> (try: mandos wp --help)")
 	}
 	helpIfFirst(args, "wp")
+	teamSync()
 	setupHint()
 	dry := false
 	for len(args) > 0 && args[0] == "--dry" {
@@ -684,6 +690,7 @@ func cmdCloud(args []string) {
 	if len(args) < 2 {
 		die("usage: mandos cloud %s <name>", args[0])
 	}
+	teamSync()
 	setupHint()
 	c, err := client.Get(args[1])
 	if err != nil {

@@ -74,9 +74,13 @@ adds new sites, updates the fields the team sets (the port always follows the te
 never brings back a client you removed (`--include-ignored` does). Your name for a client
 is yours: the import never changes it, not even when the team renames the entry.
 
-The app keeps itself in sync: whenever it starts or comes back to the front, it applies
-what needs no decision (`mandos client import --auto`: new team clients, changed team
-fields). Name clashes and clients the team dropped still wait in *Vom Team importieren*.
+Everything keeps itself in sync: the app whenever it starts, comes back to the front or
+you press reload next to *Kunden*; the command line before every command that reads
+clients (`client list/get/find/has`, `ssh`, `wp`, `cloud path` …) — silently, cheaply
+(skipped when nothing changed) and never failing a command. Both apply only what needs
+no decision (`mandos client import --auto`: new team clients, changed team fields); name
+clashes and clients the team dropped still wait in *Vom Team importieren*.
+`MANDOS_NO_SYNC=1` switches the command-line sync off.
 
 A team client's access fields (SSH target, port, WordPress path, domain, Drive folder)
 belong to the team file: colleagues see them read-only; admins edit them right on the

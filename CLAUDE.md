@@ -65,8 +65,10 @@ the user's mStudio profile, so `setup-key` refuses them. In the GUI a team clien
 fields are read-only for colleagues (only the local name is editable, inline in its
 form); admins edit them on the client's page through `TeamEntryEditor` (= `team edit`,
 dry-run preview first). The GUI runs `client import --auto` on start/focus/after team
-edits: it applies only Create/Update and leaves every decision (clash, gone, mStudio
-login) pending — never extend it to decide. `client set` on the CLI stays unrestricted
+edits, and the CLI runs the same before reading commands (`cmd/mandos/sync.go`:
+silent, stamp-skipped, 3 s Drive read limit, flock, never fails a command,
+`MANDOS_NO_SYNC=1` off): only Create/Update, every decision (clash, gone, mStudio
+login) stays pending — never extend it to decide. `client set` on the CLI stays unrestricted
 (contract) — the next import corrects it anyway. wpsite ≥ 0.2.0 keys its registry
 and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
 

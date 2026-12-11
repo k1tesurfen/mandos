@@ -103,17 +103,9 @@ func clientImport(args []string) {
 	if !*dry {
 		must(client.EnsureIDs())
 	}
-	all, err := client.All()
+	locals, taken, err := planLocals()
 	if err != nil {
 		die("%v", err)
-	}
-	locals := make([]team.Local, 0, len(all))
-	taken := map[string]bool{}
-	for _, c := range all {
-		locals = append(locals, team.Local{Name: c.Name, ID: c.ID, Origin: c.Origin, Fields: map[string]string{
-			"ssh": c.SSH, "port": c.Port, "wp_root": c.WPRoot, "domain": c.Domain, "cloud_folder": c.CloudFolder,
-		}})
-		taken[c.Name] = true
 	}
 	ignored, err := client.Ignored()
 	if err != nil {
@@ -388,4 +380,22 @@ func actionRank(a string) int {
 		}
 	}
 	return 99
+}
+
+// planLocals is this Mac's registry in the shape team.Plan compares against, plus the
+// taken names.
+func planLocals() ([]team.Local, map[string]bool, error) {
+	all, err := client.All()
+	if err != nil {
+		return nil, nil, err
+	}
+	locals := make([]team.Local, 0, len(all))
+	taken := map[string]bool{}
+	for _, c := range all {
+		locals = append(locals, team.Local{Name: c.Name, ID: c.ID, Origin: c.Origin, Fields: map[string]string{
+			"ssh": c.SSH, "port": c.Port, "wp_root": c.WPRoot, "domain": c.Domain, "cloud_folder": c.CloudFolder,
+		}})
+		taken[c.Name] = true
+	}
+	return locals, taken, nil
 }

@@ -28,6 +28,14 @@ repo for `MANDOS_BIN` and `/usr/local/bin/mandos`).
 - **Exit codes are semantic:** `0` = success; non-zero = failure (with `has`/`available`
   using the exit code itself as the answer — see below). Do not change a command from
   "empty output + exit 0" to "error + exit 1" or vice versa.
+- **Background team sync (0.4.2):** `client list|find|get|has|name|setup-key|edit`,
+  `ssh`, `wp` and `cloud path|available` first apply team changes that need no
+  decision (like `client import --auto`) to the local registry. It never writes to
+  stdout, writes to stderr only when stderr is a terminal, never changes an exit code
+  and is skipped silently on any problem (Drive offline: 3 s read limit). Consequence
+  for consumers: a field the **team file sets** that was changed locally with
+  `client set` is restored by the next read — the team wins. Fields the team leaves
+  empty stay local. `MANDOS_NO_SYNC=1` switches it off.
 
 ---
 

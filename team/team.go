@@ -84,9 +84,19 @@ func Load(path string) ([]Entry, error) {
 		}
 		return nil, err
 	}
+	es, err := Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	return es, nil
+}
+
+// Parse reads entries from team file content already in memory (the background sync
+// reads the Drive file once, with a timeout).
+func Parse(b []byte) ([]Entry, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(b, &doc); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", path, err)
+		return nil, err
 	}
 	if len(doc.Content) == 0 {
 		return nil, nil
