@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RefreshCw, CircleUser, UserPlus, Settings, Download, Users, KeyRound } from "lucide-react";
+import { RefreshCw, UserPlus, Settings, Download, Users, KeyRound } from "lucide-react";
 import "./App.css";
 import SortSwitch, { SortMode } from "./SortSwitch";
 import ImportView from "./ImportView";
@@ -9,6 +9,7 @@ import TeamView from "./TeamView";
 import AccessView from "./AccessView";
 import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
 import TeamEntryEditor from "./TeamEntryEditor";
+import OriginIcon from "./OriginIcon";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
 // field without it is edit-only (mandos client add has no flag for it — it's set later
@@ -487,13 +488,11 @@ function App() {
                     className={`nav-item ${view === "client" && selected === name ? "active" : ""}`}
                     onClick={() => selectClient(name)}
                     disabled={isRunning}
+                    title={isTeamName(name) ? "Aus dem Team" : "Nur auf diesem Mac"}
                   >
-                    <span className="client-icon"><CircleUser size={16} strokeWidth={2} /></span>
+                    <span className="client-icon"><OriginIcon team={isTeamName(name)} /></span>
                     <span className="client-name">{name}</span>
                     {drift[name] && <span className="drift-dot" title="Weicht vom Team ab – wird beim nächsten Import übernommen" />}
-                    <span className={`origin-badge ${clientList.find((c) => c.name === name)?.origin === "team" ? "team" : "local"}`}>
-                      {clientList.find((c) => c.name === name)?.origin === "team" ? "Team" : "Lokal"}
-                    </span>
                   </button>
                 </li>
               ))}
