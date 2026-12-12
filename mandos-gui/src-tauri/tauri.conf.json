@@ -14,7 +14,10 @@
       {
         "title": "mandos – Kunden & Zugänge",
         "width": 900,
-        "height": 680
+        "height": 680,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 20, "y": 22 }
       }
     ],
     "security": {

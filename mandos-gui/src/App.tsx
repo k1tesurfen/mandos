@@ -476,8 +476,11 @@ function App() {
 
   return (
     <div className="app-container">
+      {/* No title bar: these strips (and the page header) move the window. */}
+      <div className="drag-strip" data-tauri-drag-region />
       {/* Sidebar */}
       <aside className="sidebar">
+        <div className="sidebar-drag" data-tauri-drag-region />
         <div className="sidebar-header">
           <div className="app-brand">
             <img className="brand-logo" src="/mandos-logo-solo.png" alt="mandos" />
@@ -486,7 +489,7 @@ function App() {
         </div>
 
         <nav className="sidebar-nav">
-          <div className="nav-section">
+          <div className="nav-section clients-section">
             <div className="section-header">
               <span>KUNDEN</span>
               <button onClick={refreshClients} disabled={isRunning} className="refresh-btn" title="Kundenliste neu laden">
@@ -494,6 +497,8 @@ function App() {
               </button>
             </div>
             {clients.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
+            <div className="client-well">
+            <div className="client-well-scroll">
             <ul className="nav-list">
               {shownClients.map((name, i) => (
                 <li key={name}>
@@ -517,9 +522,11 @@ function App() {
               )}
               {error && <li className="error-state" title={error}>Registry konnte nicht geladen werden</li>}
             </ul>
+            </div>
+            </div>
           </div>
 
-          <div className="nav-section">
+          <div className="nav-section system-section">
             <div className="section-header">SYSTEM</div>
             <ul className="nav-list">
               <li>
@@ -563,10 +570,10 @@ function App() {
 
       {/* Main */}
       <main className="main-content">
-        <header className="content-header">
-          <div className="header-info">
-            <h2 className="current-title">{headerTitle}</h2>
-            <p className="current-subtitle">{headerSubtitle}</p>
+        <header className="content-header" data-tauri-drag-region>
+          <div className="header-info" data-tauri-drag-region>
+            <h2 className="current-title" data-tauri-drag-region>{headerTitle}</h2>
+            <p className="current-subtitle" data-tauri-drag-region>{headerSubtitle}</p>
           </div>
           {update && (
             <div className="update-banner">
