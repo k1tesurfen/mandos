@@ -453,13 +453,18 @@ func clientSetupKey(args []string) {
 		die("%s is an mStudio site — your key belongs in your mStudio profile (onboarding), mandos can't install it there", name)
 	}
 	port, _ := client.GetField(name, "port")
-	if err := remote.SetupKey(target, port, identity); err != nil {
+	already, err := remote.InstallKey(target, port, identity)
+	if err != nil {
 		if errors.Is(err, remote.ErrPromptTimeout) {
 			die("%v after %s — run it yourself in a terminal: mandos client setup-key %s", err, remote.PromptTimeout, name)
 		}
 		die("%v", err)
 	}
-	fmt.Printf("SSH key OK for %s.\n", target)
+	if already {
+		fmt.Printf("SSH key OK for %s (it already worked — nothing installed).\n", target)
+		return
+	}
+	fmt.Printf("SSH key OK for %s (installed).\n", target)
 }
 
 func clientHas(args []string) {

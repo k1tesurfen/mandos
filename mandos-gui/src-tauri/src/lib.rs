@@ -240,7 +240,7 @@ fn run_mandos(app: tauri::AppHandle, args: Vec<String>) -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 let _ = app.emit("mandos-log", format!("Fehler: mandos konnte nicht gestartet werden: {}\n", e));
-                let _ = app.emit("mandos-finished", ());
+                let _ = app.emit("mandos-finished", None::<i32>);
                 return;
             }
         };
@@ -268,19 +268,24 @@ fn run_mandos(app: tauri::AppHandle, args: Vec<String>) -> Result<(), String> {
         let _ = out_h.join();
         let _ = err_h.join();
 
-        match child.wait() {
+        // The exit code goes with mandos-finished: the GUI judges the outcome from it
+        // (plus the output) for the result card; None = no code (killed / wait failed).
+        let code: Option<i32> = match child.wait() {
             Ok(s) if s.success() => {
                 let _ = app.emit("mandos-log", "Befehl erfolgreich abgeschlossen.\n".to_string());
+                Some(0)
             }
             Ok(s) => {
                 let _ = app.emit("mandos-log", format!("Befehl mit Status beendet: {}\n", s));
+                s.code()
             }
             Err(e) => {
                 let _ = app.emit("mandos-log", format!("Fehler beim Warten auf den Prozess: {}\n", e));
+                None
             }
-        }
+        };
 
-        let _ = app.emit("mandos-finished", ());
+        let _ = app.emit("mandos-finished", code);
     });
 
     Ok(())

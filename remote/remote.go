@@ -256,11 +256,18 @@ func portOpts(port string) []string {
 // public key to the remote authorized_keys manually. identity is optional (a private
 // key path); empty means "use the default key". port "" / "22" = the default port.
 func SetupKey(target, port, identity string) error {
+	_, err := InstallKey(target, port, identity)
+	return err
+}
+
+// InstallKey is SetupKey that also reports whether key login already worked before
+// (nothing was installed) — so callers can say "already fine" vs "installed".
+func InstallKey(target, port, identity string) (already bool, err error) {
 	// With no explicit identity, make sure the user actually has a default key to
 	// install (a fresh Mac has none) — generate one before probing.
 	if identity == "" {
 		if err := ensureLocalKey(); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -269,7 +276,7 @@ func SetupKey(target, port, identity string) error {
 	probe = append(probe, portOpts(port)...)
 	probe = append(probe, target, "true")
 	if exec.Command("ssh", probe...).Run() == nil {
-		return nil // key-based auth already works
+		return true, nil // key-based auth already works
 	}
 
 	// A server-password prompt may follow. Set up the askpass bridge so it can be
@@ -285,17 +292,17 @@ func SetupKey(target, port, identity string) error {
 		c := exec.Command("ssh-copy-id", a...)
 		c.Env = append(os.Environ(), apEnv...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return runPrompting(c)
+		return false, runPrompting(c)
 	}
 
 	// macOS fallback: append the public key over a normal ssh session.
 	pub, err := FindPubKey(identity)
 	if err != nil {
-		return err
+		return false, err
 	}
 	data, err := os.ReadFile(pub)
 	if err != nil {
-		return err
+		return false, err
 	}
 	fallback := append([]string{"-o", "StrictHostKeyChecking=accept-new"}, identityOpts(identity)...)
 	fallback = append(fallback, portOpts(port)...)
@@ -305,7 +312,7 @@ func SetupKey(target, port, identity string) error {
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin = strings.NewReader(string(data))
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
-	return runPrompting(c)
+	return false, runPrompting(c)
 }
 
 // askpassSetup writes a tiny wrapper script that execs `mandos askpass` and returns the

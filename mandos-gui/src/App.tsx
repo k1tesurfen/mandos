@@ -10,8 +10,13 @@ import AccessView from "./AccessView";
 import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { ActionButton, Fact, MoreMenu, copyText } from "./ClientProfile";
+import ResultBar, { Outcome, Status } from "./ResultBar";
+import {
+  RunResult, cloudErrorOutcome, cloudOutcome, describe, genericOutcome, keyOutcome,
+  runningOutcome, sshOutcome, syncErrorOutcome,
+} from "./outcomes";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
 // field without it is edit-only (mandos client add has no flag for it — it's set later
@@ -86,6 +91,17 @@ function App() {
 
   const [logs, setLogs] = useState<string>("");
   const [isRunning, setIsRunning] = useState<boolean>(false);
+  // The result bar's card (the last action only — no history) and, per client + action,
+  // how its last run ended (the dot on the profile card's buttons).
+  const [result, setResult] = useState<Outcome | null>(null);
+  const [marks, setMarks] = useState<Record<string, Status>>({});
+  const markOf = (action: string) => (selected ? marks[`${selected}:${action}`] : undefined);
+  const finish = (o: Outcome, mark?: { client: string; action: string }) => {
+    setResult(o);
+    if (mark && o.status !== "run") setMarks((m) => ({ ...m, [`${mark.client}:${mark.action}`]: o.status }));
+  };
+  // The streaming command in flight: its output so far, and who waits for the end.
+  const pending = useRef<{ out: string; done: (r: RunResult) => void } | null>(null);
 
   // Selected client's fields (editable) + the last-loaded values (for the dirty diff).
   const [fields, setFields] = useState<Record<string, string>>(emptyRecord());
@@ -123,8 +139,6 @@ function App() {
   // Self-update (GitHub Releases): checked once at start; installing restarts the app.
   const [update, setUpdate] = useState<{ version: string; current: string } | null>(null);
   const [updating, setUpdating] = useState(false);
-
-  const terminalRef = useRef<HTMLPreElement>(null);
 
   const log = (s: string) => setLogs((prev) => prev + s);
 
@@ -264,8 +278,14 @@ function App() {
     let cancelled = false;
     const unlisteners: Array<() => void> = [];
     async function setup() {
-      const un1 = await listen<string>("mandos-log", (e) => setLogs((p) => p + e.payload));
-      const un2 = await listen<void>("mandos-finished", () => {
+      const un1 = await listen<string>("mandos-log", (e) => {
+        setLogs((p) => p + e.payload);
+        if (pending.current) pending.current.out += e.payload;
+      });
+      const un2 = await listen<number | null>("mandos-finished", (e) => {
+        const p = pending.current;
+        pending.current = null;
+        p?.done({ code: e.payload ?? null, output: p.out });
         // Flipping isRunning false re-fires the field-load effect for the selected client.
         setIsRunning(false);
         refreshClients();
@@ -278,23 +298,54 @@ function App() {
     return () => { cancelled = true; unlisteners.forEach((u) => u()); };
   }, []);
 
-  useEffect(() => {
-    if (terminalRef.current) terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
-  }, [logs]);
-
   // ---- command helpers ----------------------------------------------------
 
   // Streaming command (add/remove/setup-key/ssh/config-init): the runner emits
-  // mandos-finished, which clears isRunning + refreshes.
-  const runStream = async (args: string[]) => {
-    if (isRunning) return;
+  // mandos-finished (with the exit code), which clears isRunning + refreshes. Resolves
+  // with the code and the command's output; the result bar shows the outcome — the
+  // generic one for the command, unless the caller judges it itself (`custom`).
+  const runStream = async (args: string[], custom?: { running: Outcome }): Promise<RunResult | null> => {
+    if (isRunning) return null;
     setIsRunning(true);
+    const spec = describe(args);
+    setResult(custom?.running || runningOutcome(spec.context, spec.running));
+    const done = new Promise<RunResult>((resolve) => { pending.current = { out: "", done: resolve }; });
     try {
       await invoke("run_mandos", { args });
     } catch (err: any) {
+      pending.current = null;
       log(`\n[GUI-Fehler] Befehl konnte nicht gestartet werden: ${err}\n`);
+      setResult({ status: "err", context: spec.context, title: "Der Befehl konnte nicht gestartet werden", text: String(err) });
       setIsRunning(false);
+      return null;
     }
+    const r = await done;
+    if (!custom) setResult(genericOutcome(args, r));
+    return r;
+  };
+
+  // ---- the profile card's actions (each judged into a result card) ---------
+
+  const testSsh = async (name = selected) => {
+    if (!name) return;
+    const target = orig.ssh || sel?.ssh || "";
+    const r = await runStream(["ssh", name, "--", "uname", "-a"],
+      { running: runningOutcome(`SSH-Test · ${name}`, "SSH-Verbindung wird geprüft …", `Verbindung zu ${target.split("@").pop()}`) });
+    if (!r) return;
+    finish(sshOutcome(name, target, isMstudio(target), r, {
+      retry: () => testSsh(name),
+      installKey: () => installKey(name),
+      copy: () => { copyText(`mandos ssh ${name}\n${r.output}`); },
+    }), { client: name, action: "ssh" });
+  };
+
+  const installKey = async (name = selected) => {
+    if (!name) return;
+    const target = orig.ssh || sel?.ssh || "";
+    const r = await runStream(["client", "setup-key", name],
+      { running: runningOutcome(`Schlüssel installieren · ${name}`, "Schlüssel wird installiert …", "Falls nötig, fragt gleich ein Dialog nach dem Server-Passwort.") });
+    if (!r) return;
+    finish(keyOutcome(name, target, r, { retry: () => installKey(name) }), { client: name, action: "key" });
   };
 
   // ---- client detail actions ----------------------------------------------
@@ -332,8 +383,10 @@ function App() {
       await loadClientFields(name);
       await refreshClients();
       setEditing(false);
+      setResult({ status: "ok", context: `Kundendaten · ${name}`, title: "Die Änderungen sind gespeichert" });
     } catch (err: any) {
       log(`\n[Fehler] Speichern fehlgeschlagen: ${err}\n`);
+      setResult(syncErrorOutcome(`Kundendaten · ${name}`, "Die Änderungen wurden nicht gespeichert", err));
     } finally {
       setIsRunning(false);
     }
@@ -365,17 +418,27 @@ function App() {
     await loadTeamEntry();
     setSyncTick((n) => n + 1); // reload the fields under the (possibly new) name
     setEditing(false);
+    setResult({ status: "ok", context: `Kundendaten · ${newName || selected}`, title: "Die Änderungen sind gespeichert" });
   };
 
-  const checkCloud = async () => {
-    if (!selected || isRunning) return;
+  const checkCloud = async (name = selected) => {
+    if (!name || isRunning) return;
     setIsRunning(true);
-    log(`$ mandos cloud path/available ${selected}\n`);
+    setResult(runningOutcome(`Cloud-Prüfung · ${name}`, "Projektordner wird gesucht …"));
+    log(`$ mandos cloud path/available ${name}\n`);
     try {
-      const info = await invoke<CloudInfo>("cloud_info", { name: selected });
+      const info = await invoke<CloudInfo>("cloud_info", { name });
       log(`Projektordner: ${info.path}\nErreichbar: ${info.available ? "ja" : "nein (Drive nicht eingehängt oder Projektordner fehlt)"}\n`);
+      const local = clientList.find((c) => c.name === name)?.origin !== "team";
+      finish(cloudOutcome(name, info, {
+        retry: () => checkCloud(name),
+        reveal: () => { revealItemInDir(info.path).catch((e) => log(`[Fehler] Finder: ${e}\n`)); },
+        edit: () => { setSelected(name); setEditing(true); },
+        canEdit: local || !!config?.admin,
+      }), { client: name, action: "cloud" });
     } catch (err: any) {
       log(`[Fehler] ${err}\n`);
+      finish(cloudErrorOutcome(name, String(err)), { client: name, action: "cloud" });
     } finally {
       setIsRunning(false);
     }
@@ -670,12 +733,14 @@ function App() {
                   <ActionButton
                     icon="terminal" label="SSH testen" cmd={`mandos ssh ${selected} -- uname -a`} disabled={isRunning}
                     tip="Prüft die SSH-Verbindung zum Server, indem ein harmloser Befehl ausgeführt wird."
-                    onClick={() => runStream(["ssh", selected, "--", "uname", "-a"])}
+                    mark={markOf("ssh")}
+                    onClick={() => testSsh()}
                   />
                   <ActionButton
                     icon="cloud_done" label="Cloud prüfen" cmd={`mandos cloud path ${selected}`} disabled={isRunning}
                     tip="Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist."
-                    onClick={checkCloud}
+                    mark={markOf("cloud")}
+                    onClick={() => checkCloud()}
                   />
                   <ActionButton
                     icon="key" label="Schlüssel installieren" cmd={`mandos client setup-key ${selected}`}
@@ -683,7 +748,8 @@ function App() {
                     tip={isMstudio(orig.ssh || sel?.ssh)
                       ? "mStudio-Seite: dein Schlüssel liegt in deinem mStudio-Profil (Onboarding) – hier gibt es nichts zu installieren."
                       : "Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog."}
-                    onClick={() => runStream(["client", "setup-key", selected])}
+                    mark={markOf("key")}
+                    onClick={() => installKey()}
                   />
                 </div>
               </div>
@@ -954,21 +1020,8 @@ function App() {
           )}
         </section>
 
-        {/* Console */}
-        <section className="terminal-section">
-          <div className="terminal-header">
-            <span className="terminal-title">KONSOLENAUSGABE</span>
-            <div className="terminal-actions">
-              {isRunning && <span className="terminal-running"><span className="spinner" />Befehl läuft</span>}
-              <button onClick={() => setLogs("")} className="btn-clear-logs" title="Konsole leeren">Leeren</button>
-            </div>
-          </div>
-          <div className="terminal-body">
-            <pre ref={terminalRef} className="terminal-pre">
-              {logs || "Die Konsole ist leer. Führe eine Aktion aus, um die Ausgabe zu sehen …"}
-            </pre>
-          </div>
-        </section>
+        {/* Result bar: the outcome of the last action in plain words + the full terminal. */}
+        <ResultBar result={result} running={isRunning} logs={logs} onDismiss={() => setResult(null)} onClear={() => setLogs("")} />
       </main>
 
       {/* Remove confirmation overlay */}

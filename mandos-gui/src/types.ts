@@ -57,4 +57,4 @@ export const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
 export const isMstudio = (ssh?: string) => !!ssh && /\.project\.host$/i.test(ssh.slice(ssh.lastIndexOf("@") + 1));
 
-export type RunStream = (args: string[]) => Promise<void>;
+export type RunStream = (args: string[]) => Promise<unknown>;

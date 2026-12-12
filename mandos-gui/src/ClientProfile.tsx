@@ -58,14 +58,17 @@ export function Fact({ label, value, empty, copy = true, mono = true }: {
 
 // An action in the profile card. The explanation is a tooltip, not part of the button;
 // aria-disabled (not `disabled`) so the tooltip still says WHY it can't run.
-export function ActionButton({ icon, label, tip, cmd, disabled, onClick }: {
-  icon: IconName; label: string; tip: string; cmd: string; disabled?: boolean; onClick: () => void;
+// `mark`: how this action's last run ended for this client (a small dot on the button).
+export function ActionButton({ icon, label, tip, cmd, disabled, mark, onClick }: {
+  icon: IconName; label: string; tip: string; cmd: string; disabled?: boolean; mark?: "run" | "ok" | "warn" | "err"; onClick: () => void;
 }) {
+  const markWord = { ok: "erfolgreich", warn: "mit Hinweis", err: "fehlgeschlagen" } as const;
   return (
     <span className="tip-wrap">
       <button className="hero-btn" aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onClick(); }}>
         <Icon name={icon} size={17} />
         {label}
+        {mark && mark !== "run" && <span className={`hero-mark ${mark}`} title={`Letzter Lauf: ${markWord[mark]}`} />}
       </button>
       <span className="tip" role="tooltip">{tip}<code>{cmd}</code></span>
     </span>
