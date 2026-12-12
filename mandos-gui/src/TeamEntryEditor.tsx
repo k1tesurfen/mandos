@@ -6,6 +6,9 @@ import { TeamEntry } from "./types";
 // team client's own page. Saving is ONE `mandos team edit` (all fields in one checked
 // write, all or nothing): first a dry run shows exactly what changes, only "Bestätigen"
 // writes. onSaved runs afterwards (the app then pulls the change into this Mac's list).
+// On a client's own page the admin's LOCAL name sits in the same form (`localName`): it
+// joins the preview, marked "nur bei dir", and is renamed after the team write — the team
+// file never learns it.
 
 export const TEAM_FIELDS: { key: keyof TeamEntry; label: string; placeholder: string }[] = [
   { key: "ssh", label: "SSH-Ziel (Agenturserver)", placeholder: "konto@server.de" },
@@ -33,9 +36,16 @@ interface Props {
   isRunning: boolean;
   log: (s: string) => void;
   onSaved: () => void | Promise<void>;
+  localName?: {
+    from: string;
+    to: string;
+    ok: boolean;
+    rename: () => Promise<void>;
+    reset: () => void;
+  };
 }
 
-export default function TeamEntryEditor({ entry, isRunning, log, onSaved }: Props) {
+export default function TeamEntryEditor({ entry, isRunning, log, onSaved, localName }: Props) {
   const origKind: "ssh" | "mstudio" = entry.mstudio ? "mstudio" : "ssh";
   const [draft, setDraft] = useState<Draft>(draftOf(entry));
   const [kind, setKind] = useState<"ssh" | "mstudio">(origKind);
@@ -64,14 +74,20 @@ export default function TeamEntryEditor({ entry, isRunning, log, onSaved }: Prop
     if (t("cloud_folder") !== o("cloud_folder")) a.push("--cloud-folder", t("cloud_folder"));
     return a;
   };
-  const valid = t(kind) !== "" && (noWP || t("wp_root").startsWith("/"));
-  const dirty = editArgs().length > 0;
+  const valid = t(kind) !== "" && (noWP || t("wp_root").startsWith("/")) && (localName?.ok ?? true);
+  const teamDirty = editArgs().length > 0;
+  const nameDirty = !!localName && localName.to !== localName.from;
+  const dirty = teamDirty || nameDirty;
+  // A changed name invalidates a shown preview, like any other edit.
+  useEffect(() => setPreview(null), [localName?.to]);
   const busy = isRunning || saving;
 
   const review = async () => {
     if (!dirty) return;
     try {
-      setPreview(await invoke<Change[]>("run_json", { args: ["team", "edit", entry.name, ...editArgs(), "--dry-run", "--json"] }));
+      setPreview(teamDirty
+        ? await invoke<Change[]>("run_json", { args: ["team", "edit", entry.name, ...editArgs(), "--dry-run", "--json"] })
+        : []);
       setError(null);
     } catch (e: any) {
       setPreview(null);
@@ -82,7 +98,8 @@ export default function TeamEntryEditor({ entry, isRunning, log, onSaved }: Prop
     if (!preview) return;
     setSaving(true);
     try {
-      log(await invoke<string>("run_sync", { args: ["team", "edit", entry.name, ...editArgs()] }));
+      if (teamDirty && preview.length > 0) log(await invoke<string>("run_sync", { args: ["team", "edit", entry.name, ...editArgs()] }));
+      if (nameDirty) await localName!.rename();
       await onSaved();
     } catch (e: any) {
       log(String(e));
@@ -120,27 +137,39 @@ export default function TeamEntryEditor({ entry, isRunning, log, onSaved }: Prop
       {preview === null ? (
         <div className="detail-actions">
           <button className="btn-primary" onClick={review} disabled={busy || !dirty || !valid}>Speichern …</button>
-          {dirty && <button className="btn-cancel" onClick={reset} disabled={busy}>Verwerfen</button>}
+          {dirty && <button className="btn-cancel" onClick={() => { reset(); localName?.reset(); }} disabled={busy}>Verwerfen</button>}
         </div>
       ) : (
         <div className="change-preview">
-          <p className="form-hint">{preview.length === 0 ? "Nichts zu ändern." : "Diese Änderungen werden in die Team-Datei geschrieben und gelten dann für alle:"}</p>
-          {preview.length > 0 && (
+          <p className="form-hint">{preview.length === 0 && !nameDirty
+            ? "Nichts zu ändern."
+            : localName ? "Das wird gespeichert:" : "Diese Änderungen werden in die Team-Datei geschrieben und gelten dann für alle:"}</p>
+          {(preview.length > 0 || nameDirty) && (
             <table className="plan-table">
               <tbody>
+                {nameDirty && (
+                  <tr>
+                    <td>Name</td>
+                    <td className="mono small">{localName!.from}</td>
+                    <td>→</td>
+                    <td className="mono small">{localName!.to}</td>
+                    <td className="small muted">nur bei dir</td>
+                  </tr>
+                )}
                 {preview.map((c) => (
                   <tr key={c.Key}>
                     <td>{FIELD_LABEL[c.Key] || c.Key}</td>
                     <td className="mono small">{c.From || "—"}</td>
                     <td>→</td>
                     <td className="mono small">{c.To || <em className="muted">entfernt</em>}</td>
+                    {localName && <td className="small muted">Team-Datei, für alle</td>}
                   </tr>
                 ))}
               </tbody>
             </table>
           )}
           <div className="detail-actions">
-            <button className="btn-primary" onClick={save} disabled={busy || preview.length === 0}>{saving ? "Wird gespeichert …" : "Bestätigen"}</button>
+            <button className="btn-primary" onClick={save} disabled={busy || (preview.length === 0 && !nameDirty)}>{saving ? "Wird gespeichert …" : "Bestätigen"}</button>
             <button className="btn-cancel" onClick={() => setPreview(null)} disabled={busy}>Zurück</button>
           </div>
         </div>

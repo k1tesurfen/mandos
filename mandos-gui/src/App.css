@@ -302,12 +302,14 @@ body {
   overflow: hidden;
 }
 
+/* Page head: inside the scroll area, so it scrolls with the content — the console is the
+   only fixed part of the workspace. Still a window drag handle while it's visible. */
 .content-header {
-  padding: 26px 32px 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-shrink: 0;
+  gap: 16px;
+  margin-bottom: 30px;
 }
 
 .current-title {
@@ -368,10 +370,10 @@ body {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Actions area: shrinkable + scrollable so the console keeps its min-height. Generous
-   top padding so a card's raised hover shadow isn't clipped by the scroll box. */
+/* Content area (page head + views): shrinkable + scrollable so the console keeps its
+   min-height. */
 .actions-section {
-  padding: 34px 32px 32px;
+  padding: 26px 32px 32px;
   overflow-y: auto;
   flex: 0 1 auto;
   min-height: 0;
@@ -763,7 +765,19 @@ body {
 
 .terminal-actions {
   display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* The page's status badge scrolls away now — the console says it too while a command runs. */
+.terminal-running {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-main);
 }
 
 .btn-clear-logs {
@@ -865,7 +879,7 @@ body {
 .decision label { display: flex; align-items: center; gap: 6px; }
 .field-input.inline { width: auto; min-width: 160px; padding: 4px 8px; }
 .link-btn { background: none; border: none; color: var(--color-accent); cursor: pointer; padding: 0; font: inherit; text-decoration: underline; }
-.update-banner { display: flex; align-items: center; gap: 12px; margin-left: auto; margin-right: 16px; font-size: 13px; }
+.update-banner { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-bottom: 18px; font-size: 13px; }
 .update-banner .btn-primary { padding: 6px 14px; }
 
 /* Team entry edit: the dry-run summary the admin confirms before anything is written */
@@ -941,7 +955,9 @@ body {
   font-family: var(--font-mono);
   font-size: 13px;
   user-select: text;
-  overflow-wrap: anywhere;
+  white-space: nowrap;      /* hosts, paths and targets never wrap */
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .field-value.empty { color: var(--text-on-light-muted); }
 .form-hint.team-managed { margin-top: 4px; }
@@ -990,3 +1006,245 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--color-main); outlin
   color: var(--text-on-dark-muted);
   padding: 10px 18px 4px;
 }
+
+/* ---- Client page "Steckbrief": profile card + read-only facts, form only on "Bearbeiten" ---- */
+
+/* The dark profile card is the client page's head: name, origin, status, the everyday
+   actions (white pills — the darkest colour would vanish on it) and "⋯" for the rest. */
+.hero {
+  background-color: var(--color-main);
+  color: var(--text-on-dark);
+  border-radius: var(--radius-lg);
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.hero-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.hero-id { flex: 1; min-width: 0; }
+.hero-name {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--color-white);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.hero-name .origin-badge, .sub-head .origin-badge { margin-left: 0; padding: 3px 9px; letter-spacing: 0.4px; }
+.hero-name .origin-badge.team { background: rgba(255, 255, 255, 0.14); color: var(--color-white); }
+.hero-meta {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 13px;
+  color: var(--text-on-dark-muted);
+  user-select: text;
+}
+/* Domains and targets never wrap inside: whole items move to the next line instead. */
+.hero-meta > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.hero-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-on-dark);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+}
+.hero-link:hover { color: var(--color-white); border-bottom-color: var(--color-white); }
+.hero-side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.hero .status-badge.idle { background-color: rgba(40, 167, 69, 0.2); color: #5fd47a; }
+.hero .status-badge.idle .dot { background-color: #5fd47a; box-shadow: 0 0 6px #5fd47a; }
+.hero .status-badge.running { background-color: rgba(255, 255, 255, 0.1); color: var(--color-white); }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
+.hero-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 18px 9px 15px;
+  min-height: 36px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background-color: var(--color-white);
+  color: var(--color-main);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s, transform 0.1s;
+}
+.hero-btn:hover:not([aria-disabled]) { background-color: var(--color-gray-100); }
+.hero-btn:active:not([aria-disabled]) { transform: scale(0.97); }
+.hero-btn[aria-disabled] { opacity: 0.4; cursor: not-allowed; }
+.hero :focus-visible { outline-color: var(--color-white); }
+
+/* Action explanations: a tooltip below the button, after a short hover (or on focus). */
+.tip-wrap { position: relative; display: inline-flex; }
+.tip {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: 300px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background-color: var(--color-main);
+  color: var(--text-on-dark);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 0.12s, transform 0.12s;
+}
+.tip code { display: block; margin-top: 5px; font-family: var(--font-mono); font-size: 11px; color: var(--text-on-dark-muted); }
+.tip-wrap:hover .tip, .tip-wrap:focus-within .tip { opacity: 1; transform: none; transition-delay: 0.35s; }
+
+/* "⋯" menu */
+.more-wrap { position: relative; display: inline-flex; }
+.hero-more {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-white);
+  outline: 1px solid rgba(255, 255, 255, 0.3);
+  outline-offset: -1px;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+.hero-more:hover:not([aria-disabled]), .hero-more[aria-expanded="true"] { background-color: rgba(255, 255, 255, 0.1); }
+.hero-more[aria-disabled] { opacity: 0.4; cursor: not-allowed; }
+.more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  min-width: 230px;
+  padding: 6px;
+  border-radius: 14px;
+  background-color: var(--color-bg-pane);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(0, 0, 0, 0.06);
+}
+.more-menu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-on-light);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.more-menu button:hover { background-color: rgba(0, 0, 0, 0.06); }
+.more-menu button.danger { color: var(--color-danger); }
+.more-menu button.danger:hover { background-color: var(--color-danger); color: var(--color-white); }
+.more-menu hr { border: none; border-top: 1px solid rgba(0, 0, 0, 0.08); margin: 4px 6px; }
+
+/* Card head: title left, Bearbeiten/Abbrechen right. */
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 14px;
+  min-height: 30px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-main);
+  outline: 1px solid rgba(0, 0, 0, 0.18);
+  outline-offset: -1px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s;
+}
+.btn-ghost:hover:not(:disabled) { background-color: rgba(0, 0, 0, 0.05); }
+.btn-ghost:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Facts: one column by default; two only when each half still fits a long target
+   (mStudio) on one line. Values never wrap — when it gets tight the label moves above
+   the value first; only then would a value be cut with "…" (full value on hover/copy). */
+.facts-wrap { container-type: inline-size; container-name: facts; }
+.facts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
+@container facts (min-width: 1080px) {
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px; }
+}
+.fact-list { display: flex; flex-direction: column; }
+.fact-head, .sub-head h4 {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--color-main);
+}
+.fact-head { margin-bottom: 4px; }
+.fact {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
+}
+.fact:last-child { border-bottom: none; }
+.fact-label { font-size: 12px; font-weight: 600; color: var(--text-on-light-muted); }
+.fact-value {
+  min-width: 0;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.fact-value.empty { color: var(--text-on-light-muted); }
+@container facts (max-width: 560px) {
+  .fact { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+  .fact-label { grid-column: 1 / -1; }
+}
+.copy-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-on-light-muted);
+  cursor: pointer;
+}
+.copy-btn:hover { background-color: rgba(0, 0, 0, 0.06); color: var(--color-main); }
+.copy-btn.done { color: var(--color-success); }
+
+/* Edit form sections (admin on a team client: local name vs. team file). */
+.sub-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-on-light-muted);
+}
+.sub-head + .field-grid + .sub-head { padding-top: 18px; border-top: 1px solid rgba(0, 0, 0, 0.07); }
+.sub-head .origin-badge.team { background: var(--color-main); color: var(--color-white); }
+.lock-hint { display: flex; align-items: center; gap: 6px; }
+.lock-hint svg { flex-shrink: 0; }

@@ -10,6 +10,8 @@ import AccessView from "./AccessView";
 import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ActionButton, Fact, MoreMenu, copyText } from "./ClientProfile";
 
 // One editable field of a client. `addFlag` is the `mandos client add` flag name; a
 // field without it is edit-only (mandos client add has no flag for it — it's set later
@@ -108,6 +110,8 @@ function App() {
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
   // Admin: the selected team client's entry in the team file (edited right on its page).
   const [teamEntry, setTeamEntry] = useState<TeamEntry | null>(null);
+  // The client page shows the data read-only; "Bearbeiten" turns it into the form.
+  const [editing, setEditing] = useState(false);
   // Bumped when the background sync changed clients, so the open page reloads its fields.
   const [syncTick, setSyncTick] = useState(0);
   const syncing = useRef(false);
@@ -238,7 +242,7 @@ function App() {
   useEffect(() => {
     if (view === "client" && selected && !isRunning) loadClientFields(selected);
   }, [selected, view, isRunning, syncTick]);
-  useEffect(() => { setNameDraft(selected || ""); }, [selected]);
+  useEffect(() => { setNameDraft(selected || ""); setEditing(false); }, [selected]);
 
   // Safety net for domain changes: Drive is mounted but this client's project folder
   // isn't there (typically renamed to the new domain, mandos not updated yet). Just a
@@ -327,6 +331,7 @@ function App() {
       }
       await loadClientFields(name);
       await refreshClients();
+      setEditing(false);
     } catch (err: any) {
       log(`\n[Fehler] Speichern fehlgeschlagen: ${err}\n`);
     } finally {
@@ -334,6 +339,7 @@ function App() {
     }
   };
   const resetClient = () => { setFields(orig); setNameDraft(selected || ""); };
+  const cancelEdit = () => { resetClient(); setEditing(false); };
 
   // Admins edit a team client's access fields right here — written to the team file
   // (for everyone), then pulled into this Mac's list at once.
@@ -348,10 +354,17 @@ function App() {
     }
   };
   useEffect(() => { if (view === "client") loadTeamEntry(); }, [view, sel?.id, adminEditsTeam]);
+  // The admin's local rename, run by TeamEntryEditor after the team write.
+  const renameLocal = async () => {
+    if (!selected || !nameChanged) return;
+    log(await invoke<string>("run_sync", { args: ["client", "rename", selected, newName] }));
+    setSelected(newName);
+  };
   const teamSaved = async () => {
     await refreshClients();
     await loadTeamEntry();
-    if (selected) await loadClientFields(selected);
+    setSyncTick((n) => n + 1); // reload the fields under the (possibly new) name
+    setEditing(false);
   };
 
   const checkCloud = async () => {
@@ -474,6 +487,37 @@ function App() {
     </label>
   );
 
+  const statusBadge = isRunning
+    ? <div className="status-badge running"><span className="spinner" />Befehl läuft</div>
+    : <div className="status-badge idle"><span className="dot" />Bereit</div>;
+
+  // The client's local name, edited in the client form (every role may rename).
+  const nameField = (
+    <label className="field-row">
+      <span className="field-label">Name<em className="req">*</em></span>
+      <input
+        className="field-input"
+        type="text"
+        value={nameDraft}
+        onChange={(e) => setNameDraft(e.target.value)}
+        spellCheck={false}
+        autoCapitalize="off"
+        autoCorrect="off"
+      />
+      {!nameOk ? (
+        <span className="field-hint error">
+          {NAME_RE.test(newName) ? `„${newName}“ ist bereits vergeben.` : "Nur Kleinbuchstaben, Ziffern und Bindestriche (nicht am Anfang/Ende)."}
+        </span>
+      ) : (
+        <span className="field-hint">
+          {isTeamClient
+            ? `Dein eigener Name für diesen Kunden – gilt nur bei dir, der Team-Import ändert ihn nie.${selected && teamNames[selected] && teamNames[selected] !== selected ? ` Im Team heißt er „${teamNames[selected]}“.` : ""}`
+            : "Nur bei dir. Die ID bleibt – wpsite-Daten bleiben verknüpft."}
+        </span>
+      )}
+    </label>
+  );
+
   return (
     <div className="app-container">
       {/* No title bar: these strips (and the page header) move the window. */}
@@ -570,11 +614,9 @@ function App() {
 
       {/* Main */}
       <main className="main-content">
-        <header className="content-header" data-tauri-drag-region>
-          <div className="header-info" data-tauri-drag-region>
-            <h2 className="current-title" data-tauri-drag-region>{headerTitle}</h2>
-            <p className="current-subtitle" data-tauri-drag-region>{headerSubtitle}</p>
-          </div>
+        <section className="actions-section">
+          {/* The page head scrolls with the content (the console below is the only fixed
+              part). The client page has its own head: the profile card. */}
           {update && (
             <div className="update-banner">
               <span>Update {update.version} verfügbar (du hast {update.current})</span>
@@ -583,28 +625,78 @@ function App() {
               </button>
             </div>
           )}
-          <div className="status-indicator">
-            {isRunning ? (
-              <div className="status-badge running"><span className="spinner" />Befehl läuft</div>
-            ) : (
-              <div className="status-badge idle"><span className="dot" />Bereit</div>
-            )}
-          </div>
-        </header>
+          {!(view === "client" && selected) && (
+            <header className="content-header" data-tauri-drag-region>
+              <div className="header-info" data-tauri-drag-region>
+                <h2 className="current-title" data-tauri-drag-region>{headerTitle}</h2>
+                <p className="current-subtitle" data-tauri-drag-region>{headerSubtitle}</p>
+              </div>
+              <div className="status-indicator">{statusBadge}</div>
+            </header>
+          )}
 
-        <section className="actions-section">
-          {/* ---- Client detail ---- */}
+          {/* ---- Client detail ("Steckbrief") ---- */}
           {view === "client" && selected && (
             <div className="detail">
+              <div className="hero" data-tauri-drag-region>
+                <div className="hero-top" data-tauri-drag-region>
+                  <div className="hero-id" data-tauri-drag-region>
+                    <h2 className="hero-name" data-tauri-drag-region>
+                      {selected}
+                      <span className={`origin-badge ${isTeamClient ? "team" : "local"}`}>{isTeamClient ? "aus dem Team" : "nur lokal"}</span>
+                    </h2>
+                    <div className="hero-meta">
+                      {orig.domain && (
+                        <button className="hero-link" title={`https://${orig.domain}`} onClick={() => openUrl(`https://${orig.domain}`).catch(() => {})}>
+                          {orig.domain}<Icon name="open_in_new" size={13} />
+                        </button>
+                      )}
+                      {orig.ssh && <span className="mono" title={orig.ssh}>{orig.ssh}{sel?.port ? ` · Port ${sel.port}` : ""}</span>}
+                    </div>
+                  </div>
+                  <div className="hero-side">
+                    {statusBadge}
+                    <MoreMenu
+                      disabled={isRunning}
+                      items={[
+                        { label: "SSH-Befehl kopieren", icon: "content_copy", onClick: () => copyText(`mandos ssh ${selected}`).then((ok) => ok && log(`[Kopiert] mandos ssh ${selected}\n`)) },
+                        ...(sel?.id ? [{ label: "ID kopieren", icon: "content_copy" as const, onClick: () => copyText(sel.id!).then((ok) => ok && log(`[Kopiert] ${sel.id}\n`)) }] : []),
+                        { label: "Kunde entfernen …", icon: "delete", danger: true, separatorBefore: true, onClick: () => { setConfirmRemove(selected); setConfirmInput(""); } },
+                      ]}
+                    />
+                  </div>
+                </div>
+                <div className="hero-actions">
+                  <ActionButton
+                    icon="terminal" label="SSH testen" cmd={`mandos ssh ${selected} -- uname -a`} disabled={isRunning}
+                    tip="Prüft die SSH-Verbindung zum Server, indem ein harmloser Befehl ausgeführt wird."
+                    onClick={() => runStream(["ssh", selected, "--", "uname", "-a"])}
+                  />
+                  <ActionButton
+                    icon="cloud_done" label="Cloud prüfen" cmd={`mandos cloud path ${selected}`} disabled={isRunning}
+                    tip="Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist."
+                    onClick={checkCloud}
+                  />
+                  <ActionButton
+                    icon="key" label="Schlüssel installieren" cmd={`mandos client setup-key ${selected}`}
+                    disabled={isRunning || isMstudio(orig.ssh || sel?.ssh)}
+                    tip={isMstudio(orig.ssh || sel?.ssh)
+                      ? "mStudio-Seite: dein Schlüssel liegt in deinem mStudio-Profil (Onboarding) – hier gibt es nichts zu installieren."
+                      : "Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog."}
+                    onClick={() => runStream(["client", "setup-key", selected])}
+                  />
+                </div>
+              </div>
+
               {missingFolder && (
                 <div className="detail-card warn-card">
                   <div className="detail-card-title">Drive-Ordner nicht gefunden</div>
                   <p className="form-hint">
                     Im Google Drive gibt es keinen Projektordner „{missingFolder}“. Wurde er umbenannt, z.&nbsp;B. nach einem Domainwechsel?{" "}
                     {!isTeamClient
-                      ? "Trag den neuen Namen unten bei „Cloud-Projektordner“ ein."
+                      ? "Trag den neuen Namen über „Bearbeiten“ bei „Cloud-Projektordner“ ein."
                       : config?.admin
-                      ? "Trag den neuen Namen unten bei „Cloud-Projektordner“ (und ggf. die neue Live-Domain) ein – das gilt dann für alle."
+                      ? "Trag den neuen Namen über „Bearbeiten“ bei „Cloud-Projektordner“ (und ggf. die neue Live-Domain) ein – das gilt dann für alle."
                       : "Sag einem Admin Bescheid, damit er den neuen Ordnernamen in mandos einträgt."}
                   </p>
                 </div>
@@ -619,125 +711,95 @@ function App() {
                   <div className="detail-actions"><button className="btn-primary" onClick={goImport} disabled={isRunning}>Zum Import</button></div>
                 </div>
               )}
+
               <div className="detail-card">
-                <div className="detail-card-title">
-                  Stammdaten
-                  <span className={`origin-badge ${isTeamClient ? "team" : "local"}`}>{isTeamClient ? "aus dem Team" : "nur lokal"}</span>
-                </div>
-                {sel?.id && <p className="form-hint mono small">ID {sel.id}</p>}
-                <div className="field-grid">
-                  <label className="field-row">
-                    <span className="field-label">Name<em className="req">*</em></span>
-                    <input
-                      className="field-input"
-                      type="text"
-                      value={nameDraft}
-                      onChange={(e) => setNameDraft(e.target.value)}
-                      spellCheck={false}
-                      autoCapitalize="off"
-                      autoCorrect="off"
-                    />
-                    {!nameOk ? (
-                      <span className="field-hint error">
-                        {NAME_RE.test(newName) ? `„${newName}“ ist bereits vergeben.` : "Nur Kleinbuchstaben, Ziffern und Bindestriche (nicht am Anfang/Ende)."}
-                      </span>
-                    ) : (
-                      <span className="field-hint">
-                        {isTeamClient
-                          ? `Dein eigener Name für diesen Kunden – gilt nur bei dir, der Team-Import ändert ihn nie.${teamNames[selected] && teamNames[selected] !== selected ? ` Im Team heißt er „${teamNames[selected]}“.` : ""}`
-                          : "Nur bei dir. Die ID bleibt – wpsite-Daten bleiben verknüpft."}
-                      </span>
-                    )}
-                  </label>
-                  {isTeamClient && adminEditsTeam && teamEntry
-                    ? null
-                    : isTeamClient
-                    ? FIELDS.flatMap((f) => [
-                        <div className="field-row" key={f.key}>
-                          <span className="field-label">{f.label}</span>
-                          <span className={`field-value ${fields[f.key] ? "" : "empty"}`}>{fields[f.key] || "—"}</span>
-                        </div>,
-                        ...(f.key === "ssh" && sel?.port ? [
-                          <div className="field-row" key="port">
-                            <span className="field-label">SSH-Port</span>
-                            <span className="field-value">{sel.port}</span>
-                          </div>,
-                        ] : []),
-                      ])
-                    : FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
-                </div>
-                {isTeamClient && !(adminEditsTeam && teamEntry) && (
-                  <p className="form-hint team-managed">
-                    {adminEditsTeam
-                      ? "Zugangsdaten kommen aus der Team-Datei – die ist gerade nicht erreichbar (Drive eingehängt?), deshalb hier nur zum Ansehen."
-                      : "Zugangsdaten kommen aus der Team-Datei und werden von einem Admin gepflegt. Änderungen kommen automatisch bei dir an."}
-                  </p>
-                )}
-                {!requiredOk && <span className="form-hint error">Das SSH-Ziel darf nicht leer sein.</span>}
-                <div className="detail-actions">
-                  <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || !nameOk || isRunning}>
-                    Speichern
-                  </button>
-                  {dirty && (
-                    <button className="btn-cancel" onClick={resetClient} disabled={isRunning}>
-                      Zurücksetzen
-                    </button>
+                <div className="card-head">
+                  <div className="detail-card-title">Kundendaten</div>
+                  {editing ? (
+                    <button className="btn-ghost" onClick={cancelEdit} disabled={isRunning}>Abbrechen</button>
+                  ) : (
+                    <button className="btn-ghost" onClick={() => setEditing(true)} disabled={isRunning}><Icon name="edit" size={15} />Bearbeiten</button>
                   )}
                 </div>
-              </div>
 
-              {isTeamClient && adminEditsTeam && teamEntry && (
-                <div className="detail-card">
-                  <div className="detail-card-title">
-                    Zugangsdaten
-                    <span className="origin-badge team">Team-Datei – gilt für alle</span>
+                {!editing && (
+                  <div className="facts-wrap">
+                    <div className="facts">
+                      <div className="fact-list">
+                        <div className="fact-head">Verbindung</div>
+                        <Fact label="Server-Art" value={isMstudio(orig.ssh) ? "mittwald mStudio" : "Agenturserver"} copy={false} mono={false} />
+                        <Fact label="SSH-Ziel" value={orig.ssh} />
+                        {sel?.port && <Fact label="Port" value={sel.port} />}
+                      </div>
+                      <div className="fact-list">
+                        <div className="fact-head">Website &amp; Ablage</div>
+                        <Fact label="WordPress-Verzeichnis" value={orig.wp_root} empty="keine WordPress-Seite" />
+                        <Fact label="Live-Domain" value={orig.domain} />
+                        <Fact label="Cloud-Projektordner" value={orig.cloud_folder} />
+                      </div>
+                    </div>
                   </div>
-                  <p className="form-hint">
-                    Du bist Admin: Änderungen hier landen in der Team-Datei, bei dir sofort und bei allen anderen automatisch, sobald ihr mandos geöffnet oder wieder nach vorne geholt wird.
-                    {teamEntry.name !== selected && ` Im Team heißt der Kunde „${teamEntry.name}“.`}
-                  </p>
-                  <TeamEntryEditor entry={teamEntry} isRunning={isRunning} log={log} onSaved={teamSaved} />
-                </div>
-              )}
+                )}
 
-              <div className="actions-grid">
-                <button className="action-card" onClick={() => runStream(["client", "setup-key", selected])} disabled={isRunning || isMstudio(sel?.ssh)}>
-                  <div className="action-card-header">
-                    <span className="action-title">SSH-Schlüssel installieren</span>
-                    <span className="action-cmd">mandos client setup-key</span>
-                  </div>
-                  <p className="action-desc">{isMstudio(sel?.ssh)
-                    ? "mStudio-Seite: dein Schlüssel liegt in deinem mStudio-Profil (Onboarding) – hier gibt es nichts zu installieren."
-                    : "Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog."}</p>
-                </button>
+                {editing && isTeamClient && adminEditsTeam && teamEntry && (
+                  <>
+                    <div className="sub-head"><h4>Bei dir</h4><span>nur auf diesem Mac, der Team-Import ändert ihn nie</span></div>
+                    <div className="field-grid">{nameField}</div>
+                    <div className="sub-head">
+                      <h4>Zugang &amp; Ablage</h4>
+                      <span className="origin-badge team">Team-Datei – gilt für alle</span>
+                    </div>
+                    <p className="form-hint">
+                      Du bist Admin: Änderungen hier landen in der Team-Datei, bei dir sofort und bei allen anderen automatisch, sobald sie mandos öffnen oder wieder nach vorne holen.
+                      {teamEntry.name !== selected && ` Im Team heißt der Kunde „${teamEntry.name}“.`}
+                    </p>
+                    <TeamEntryEditor
+                      entry={teamEntry}
+                      isRunning={isRunning}
+                      log={log}
+                      onSaved={teamSaved}
+                      localName={{ from: selected, to: newName, ok: nameOk, rename: renameLocal, reset: () => setNameDraft(selected) }}
+                    />
+                  </>
+                )}
 
-                <button className="action-card" onClick={() => runStream(["ssh", selected, "--", "uname", "-a"])} disabled={isRunning}>
-                  <div className="action-card-header">
-                    <span className="action-title">SSH testen</span>
-                    <span className="action-cmd">mandos ssh … -- uname -a</span>
-                  </div>
-                  <p className="action-desc">Prüft die SSH-Verbindung zum Server, indem ein harmloser Befehl ausgeführt wird.</p>
-                </button>
+                {editing && !(isTeamClient && adminEditsTeam && teamEntry) && (
+                  <>
+                    <div className="field-grid">
+                      {nameField}
+                      {isTeamClient
+                        ? FIELDS.flatMap((f) => [
+                            <div className="field-row" key={f.key}>
+                              <span className="field-label">{f.label}</span>
+                              <span className={`field-value ${fields[f.key] ? "" : "empty"}`} title={fields[f.key] || undefined}>{fields[f.key] || "—"}</span>
+                            </div>,
+                            ...(f.key === "ssh" && sel?.port ? [
+                              <div className="field-row" key="port">
+                                <span className="field-label">SSH-Port</span>
+                                <span className="field-value">{sel.port}</span>
+                              </div>,
+                            ] : []),
+                          ])
+                        : FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
+                    </div>
+                    {isTeamClient && (
+                      <p className="form-hint team-managed lock-hint">
+                        <Icon name="lock" size={14} />
+                        {adminEditsTeam
+                          ? "Zugangsdaten kommen aus der Team-Datei – die ist gerade nicht erreichbar (Drive eingehängt?), deshalb hier nur zum Ansehen."
+                          : "SSH-Ziel, Verzeichnis, Domain und Ordner pflegt ein Admin in der Team-Datei – Änderungen kommen automatisch bei dir an."}
+                      </p>
+                    )}
+                    {!requiredOk && <span className="form-hint error">Das SSH-Ziel darf nicht leer sein.</span>}
+                    <div className="detail-actions">
+                      <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || !nameOk || isRunning}>
+                        Speichern
+                      </button>
+                    </div>
+                  </>
+                )}
 
-                <button className="action-card" onClick={checkCloud} disabled={isRunning}>
-                  <div className="action-card-header">
-                    <span className="action-title">Cloud prüfen</span>
-                    <span className="action-cmd">mandos cloud path/available</span>
-                  </div>
-                  <p className="action-desc">Zeigt den Projektordner dieses Kunden in Google Drive und ob er gerade erreichbar ist.</p>
-                </button>
-
-                <button
-                  className="action-card destructive"
-                  onClick={() => { setConfirmRemove(selected); setConfirmInput(""); }}
-                  disabled={isRunning}
-                >
-                  <div className="action-card-header">
-                    <span className="action-title">Entfernen</span>
-                    <span className="action-cmd">mandos client remove</span>
-                  </div>
-                  <p className="action-desc">Löscht den Zugangseintrag bei dir. {sel?.origin === "team" ? "Ein späterer Import holt ihn nicht zurück (außer du wählst das ausdrücklich)." : ""} Der Projektordner in Google Drive bleibt unberührt.</p>
-                </button>
+                {sel?.id && <p className="form-hint mono small">ID {sel.id}</p>}
               </div>
             </div>
           )}
@@ -897,6 +959,7 @@ function App() {
           <div className="terminal-header">
             <span className="terminal-title">KONSOLENAUSGABE</span>
             <div className="terminal-actions">
+              {isRunning && <span className="terminal-running"><span className="spinner" />Befehl läuft</span>}
               <button onClick={() => setLogs("")} className="btn-clear-logs" title="Konsole leeren">Leeren</button>
             </div>
           </div>
