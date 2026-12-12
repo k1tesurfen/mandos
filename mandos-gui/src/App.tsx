@@ -43,6 +43,7 @@ type View = "client" | "new" | "import" | "team" | "access" | "config";
 interface CloudInfo {
   path: string;
   available: boolean;
+  base_available: boolean;
 }
 
 const emptyRecord = (): Record<string, string> =>
@@ -238,6 +239,20 @@ function App() {
     if (view === "client" && selected && !isRunning) loadClientFields(selected);
   }, [selected, view, isRunning, syncTick]);
   useEffect(() => { setNameDraft(selected || ""); }, [selected]);
+
+  // Safety net for domain changes: Drive is mounted but this client's project folder
+  // isn't there (typically renamed to the new domain, mandos not updated yet). Just a
+  // hint — the folder name is the one shown; nothing else is checked.
+  const [missingFolder, setMissingFolder] = useState<string | null>(null);
+  useEffect(() => {
+    setMissingFolder(null);
+    if (view !== "client" || !selected || isRunning) return;
+    let stale = false;
+    invoke<CloudInfo>("cloud_info", { name: selected })
+      .then((c) => { if (!stale && !c.available && c.base_available) setMissingFolder(c.path.split("/").pop() || c.path); })
+      .catch(() => {}); // no folder/domain set, no cloud base: nothing to hint
+    return () => { stale = true; };
+  }, [selected, view, isRunning, syncTick]);
 
   // Backend event stream (logs + finished). The `cancelled` guard prevents the
   // classic React.StrictMode double-listener (which doubles every logged line).
@@ -574,6 +589,19 @@ function App() {
           {/* ---- Client detail ---- */}
           {view === "client" && selected && (
             <div className="detail">
+              {missingFolder && (
+                <div className="detail-card warn-card">
+                  <div className="detail-card-title">Drive-Ordner nicht gefunden</div>
+                  <p className="form-hint">
+                    Im Google Drive gibt es keinen Projektordner „{missingFolder}“. Wurde er umbenannt, z.&nbsp;B. nach einem Domainwechsel?{" "}
+                    {!isTeamClient
+                      ? "Trag den neuen Namen unten bei „Cloud-Projektordner“ ein."
+                      : config?.admin
+                      ? "Trag den neuen Namen unten bei „Cloud-Projektordner“ (und ggf. die neue Live-Domain) ein – das gilt dann für alle."
+                      : "Sag einem Admin Bescheid, damit er den neuen Ordnernamen in mandos einträgt."}
+                  </p>
+                </div>
+              )}
               {drift[selected] && (
                 <div className="detail-card warn-card">
                   <div className="detail-card-title">Weicht vom Team ab</div>

@@ -114,6 +114,9 @@ fn mandos_get(key: &str) -> String {
 struct CloudInfo {
     path: String,
     available: bool,
+    // The Drive root (the project folder's parent) exists: Drive is mounted. With
+    // available = false this means the project folder itself is missing (renamed?).
+    base_available: bool,
 }
 
 #[tauri::command]
@@ -138,7 +141,12 @@ fn cloud_info(name: String) -> Result<CloudInfo, String> {
         .map(|s| s.success())
         .unwrap_or(false);
 
-    Ok(CloudInfo { path, available })
+    let base_available = std::path::Path::new(&path)
+        .parent()
+        .map(|p| p.is_dir())
+        .unwrap_or(false);
+
+    Ok(CloudInfo { path, available, base_available })
 }
 
 #[tauri::command]
