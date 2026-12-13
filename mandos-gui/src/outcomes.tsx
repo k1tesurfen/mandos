@@ -148,6 +148,10 @@ export function describe(args: string[]): Spec {
   if (a === "client" && b === "import") return { context: "Vom Team importieren", running: "Import läuft …", ok: "Der Import ist abgeschlossen", err: "Der Import ist fehlgeschlagen" };
   if (a === "config" && b === "init") return { context: "Konfiguration", running: "Konfiguration wird gespeichert …", ok: "Die Konfiguration ist gespeichert", err: "Die Konfiguration wurde nicht gespeichert" };
   if (a === "team" && b === "keys") return { context: "Zugänge", running: "Zugänge werden auf die Server geschrieben …", ok: "Die Zugänge sind auf den Servern aktuell", err: "Die Zugänge konnten nicht überall geschrieben werden" };
+  if (a === "team" && b === "add") return { context: "Team-Datei", running: "Kunde wird veröffentlicht …", ok: `„${args[args.length - 1]}“ steht jetzt in der Team-Datei`, err: "Der Kunde wurde nicht veröffentlicht" };
+  if (a === "team" && b === "rename") return { context: `Team-Datei · ${c}`, running: "Wird umbenannt …", ok: `„${c}“ heißt jetzt „${args[3]}“`, err: `„${c}“ wurde nicht umbenannt` };
+  if (a === "team" && b === "remove") return { context: `Team-Datei · ${c}`, running: "Wird aus der Team-Datei entfernt …", ok: `„${c}“ ist aus der Team-Datei entfernt`, err: `„${c}“ wurde nicht entfernt` };
+  if (a === "team" && b === "assign-ids") return { context: "Team-Datei", running: "IDs werden vergeben …", ok: "Alle Kunden haben jetzt eine ID", err: "Die IDs wurden nicht vergeben" };
   if (a === "team") return { context: "Team-Datei", running: "Team-Datei wird geändert …", ok: "Die Team-Datei ist gespeichert", err: "Die Team-Datei wurde nicht geändert" };
   return { context: `mandos ${args.slice(0, 2).join(" ")}`, running: `mandos ${j} läuft …`, ok: "Der Befehl war erfolgreich", err: "Der Befehl ist fehlgeschlagen" };
 }

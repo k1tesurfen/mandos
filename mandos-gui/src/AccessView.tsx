@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { NAME_RE, RunStream, TeamEntry, isMstudio } from "./types";
+import { Outcome } from "./ResultBar";
+import { runningOutcome, syncErrorOutcome } from "./outcomes";
 
 // ZUGÄNGE (admins only): who may reach which agenturserver account with which public
 // key. People and their access live in the team file (`mandos team person …`); keys
@@ -22,13 +24,17 @@ interface Props {
   runStream: RunStream;
   isRunning: boolean;
   log: (s: string) => void;
+  report: (o: Outcome) => void;
 }
+
+// Changes to people/access land in the team file; the servers follow only on "übernehmen".
+const SERVER_NOTE = "Gespeichert in der Team-Datei. Auf den Servern gilt es erst nach „Server prüfen“ und „Änderungen übernehmen“.";
 
 const STATUS_LABEL: Record<string, string> = {
   "no-access": "dein Schlüssel passt nicht", unreachable: "nicht erreichbar", "host-key": "Host-Schlüssel prüfen", error: "Fehler",
 };
 
-export default function AccessView({ runStream, isRunning, log }: Props) {
+export default function AccessView({ runStream, isRunning, log, report }: Props) {
   const [people, setPeople] = useState<Person[]>([]);
   const [entries, setEntries] = useState<TeamEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +46,6 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
   const [chosen, setChosen] = useState<Set<string>>(new Set()); // client ids
   const [confirmRemove, setConfirmRemove] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [checking, setChecking] = useState(false);
   const [confirmApply, setConfirmApply] = useState(false);
@@ -73,18 +78,21 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
   const current = people.find((p) => p.name === sel);
   const pick = (p: Person) => {
     setSel(p.name); setAll(p.all); setChosen(new Set(p.access.map((a) => a.id)));
-    setExtraKey(""); setConfirmRemove(""); setMsg(null);
+    setExtraKey(""); setConfirmRemove("");
   };
 
-  // One mandos call; its output goes to the log, errors show in the card.
-  const call = async (args: string[]): Promise<boolean> => {
-    setBusy(true); setMsg(null);
+  // One mandos call; its output goes to the terminal, the outcome to the result bar.
+  const call = async (args: string[], o: { who: string; running: string; ok: string; err: string }): Promise<boolean> => {
+    const context = `Zugänge · ${o.who}`;
+    setBusy(true);
+    report(runningOutcome(context, o.running));
     try {
       log(await invoke<string>("run_sync", { args }));
+      report({ status: "ok", context, title: o.ok, text: SERVER_NOTE });
       return true;
     } catch (e: any) {
       log(String(e));
-      setMsg(String(e).split("\n").filter((l) => l.startsWith("mandos:")).join(" ") || String(e));
+      report(syncErrorOutcome(context, o.err, e));
       return false;
     } finally {
       setBusy(false);
@@ -97,20 +105,23 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
   };
 
   const addPerson = async () => {
-    if (await call(["team", "person", "add", newName, newKey.trim()])) {
+    if (await call(["team", "person", "add", newName, newKey.trim()],
+      { who: newName, running: "Person wird angelegt …", ok: `„${newName}“ ist angelegt`, err: `„${newName}“ wurde nicht angelegt` })) {
       setNewName(""); setNewKey(""); setDirtyServers(true);
       await refreshAndPick(newName);
     }
   };
   const addKey = async () => {
     if (!current) return;
-    if (await call(["team", "person", "add-key", current.name, extraKey.trim()])) {
+    if (await call(["team", "person", "add-key", current.name, extraKey.trim()],
+      { who: current.name, running: "Schlüssel wird hinzugefügt …", ok: "Der Schlüssel ist hinzugefügt", err: "Der Schlüssel wurde nicht hinzugefügt" })) {
       setDirtyServers(true); await refreshAndPick(current.name);
     }
   };
   const removeKey = async (fp: string) => {
     if (!current) return;
-    if (await call(["team", "person", "remove-key", current.name, fp])) {
+    if (await call(["team", "person", "remove-key", current.name, fp],
+      { who: current.name, running: "Schlüssel wird entfernt …", ok: "Der Schlüssel ist entfernt", err: "Der Schlüssel wurde nicht entfernt" })) {
       setDirtyServers(true); await refreshAndPick(current.name);
     }
   };
@@ -128,22 +139,35 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
     if (all) args.push("--all");
     else if (chosen.size === 0) args.push("--none");
     else args.push(...[...chosen]);
-    if (await call(args)) { setDirtyServers(true); await refreshAndPick(current.name); }
+    if (await call(args, { who: current.name, running: "Zugang wird gespeichert …", ok: "Der Zugang ist gespeichert", err: "Der Zugang wurde nicht gespeichert" })) {
+      setDirtyServers(true); await refreshAndPick(current.name);
+    }
   };
   const removePerson = async () => {
     if (!current) return;
-    if (await call(["team", "person", "remove", current.name])) {
+    if (await call(["team", "person", "remove", current.name],
+      { who: current.name, running: "Person wird entfernt …", ok: `„${current.name}“ ist entfernt`, err: `„${current.name}“ wurde nicht entfernt` })) {
       setDirtyServers(true); setSel(null); await load();
     }
   };
 
   const check = async () => {
     setChecking(true); setConfirmApply(false); setPlan(null);
+    const context = "Zugänge · Server";
+    report(runningOutcome(context, "Alle Server werden geprüft …", "mandos liest auf jedem Agenturserver-Konto die erlaubten Schlüssel."));
     try {
-      setPlan(await invoke<Plan>("run_json", { args: ["team", "keys", "plan", "--json"] }));
+      const p = await invoke<Plan>("run_json", { args: ["team", "keys", "plan", "--json"] });
+      setPlan(p);
       setError(null);
+      const bad = p.accounts.filter((a) => a.status !== "ok").length;
+      const todo = p.accounts.filter((a) => a.status === "ok" && ((a.add?.length || 0) + (a.adopt?.length || 0) + (a.remove?.length || 0)) > 0).length;
+      const n = p.accounts.length;
+      const todoText = todo === 0 ? "Alles ist auf dem Stand der Team-Datei." : `${todo} Server ${todo === 1 ? "braucht" : "brauchen"} Änderungen – siehe Liste, dann „Änderungen übernehmen“.`;
+      report(bad > 0
+        ? { status: "warn", context, title: `${bad} von ${n} Server-Konten ließen sich nicht prüfen`, text: `Die Gründe stehen in der Liste. ${todoText}` }
+        : { status: "ok", context, title: `${n} Server-Konten geprüft`, text: todoText });
     } catch (e: any) {
-      setError(String(e));
+      report(syncErrorOutcome(context, "Die Server konnten nicht geprüft werden", e));
     } finally {
       setChecking(false);
     }
@@ -180,7 +204,7 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
           </table>
         )}
         <div className="detail-actions">
-          <button className="btn-primary" onClick={() => { setSel("+new"); setNewName(""); setNewKey(""); setMsg(null); }} disabled={lock}>Neue Person</button>
+          <button className="btn-primary" onClick={() => { setSel("+new"); setNewName(""); setNewKey(""); }} disabled={lock}>Neue Person</button>
         </div>
       </div>
 
@@ -199,7 +223,6 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
               <span className="field-hint">Nur der <strong>öffentliche</strong> Schlüssel (.pub). Private Schlüssel und unvollständige Kopien lehnt mandos ab. Vergleiche danach den Fingerabdruck mit der Person.</span>
             </label>
           </div>
-          {msg && <p className="form-hint error">{msg}</p>}
           <div className="detail-actions">
             <button className="btn-primary" onClick={addPerson} disabled={lock || !NAME_RE.test(newName) || newKey.trim() === ""}>Hinzufügen</button>
             <button className="btn-cancel" onClick={() => setSel(null)}>Abbrechen</button>
@@ -261,7 +284,6 @@ export default function AccessView({ runStream, isRunning, log }: Props) {
             <button className="btn-primary" onClick={saveAccess} disabled={lock || !accessDirty}>Zugang speichern</button>
             {accessDirty && <button className="btn-cancel" onClick={() => pick(current)} disabled={lock}>Verwerfen</button>}
           </div>
-          {msg && <p className="form-hint error">{msg}</p>}
 
           <div className="field-grid">
             <label className="field-row">

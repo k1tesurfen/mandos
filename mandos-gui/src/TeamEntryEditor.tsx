@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Outcome } from "./ResultBar";
+import { runningOutcome, syncErrorOutcome } from "./outcomes";
 import { TeamEntry } from "./types";
 
 // The admin's form for ONE team entry's access fields — used in "Team-Datei" and on a
@@ -35,6 +37,8 @@ interface Props {
   entry: TeamEntry;
   isRunning: boolean;
   log: (s: string) => void;
+  // The result bar (App): saving reports its outcome there, like every action.
+  report: (o: Outcome) => void;
   onSaved: () => void | Promise<void>;
   localName?: {
     from: string;
@@ -45,7 +49,7 @@ interface Props {
   };
 }
 
-export default function TeamEntryEditor({ entry, isRunning, log, onSaved, localName }: Props) {
+export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved, localName }: Props) {
   const origKind: "ssh" | "mstudio" = entry.mstudio ? "mstudio" : "ssh";
   const [draft, setDraft] = useState<Draft>(draftOf(entry));
   const [kind, setKind] = useState<"ssh" | "mstudio">(origKind);
@@ -97,13 +101,20 @@ export default function TeamEntryEditor({ entry, isRunning, log, onSaved, localN
   const save = async () => {
     if (!preview) return;
     setSaving(true);
+    const context = `Team-Datei · ${entry.name}`;
+    const wroteTeam = teamDirty && preview.length > 0;
+    report(runningOutcome(context, "Änderungen werden gespeichert …"));
     try {
-      if (teamDirty && preview.length > 0) log(await invoke<string>("run_sync", { args: ["team", "edit", entry.name, ...editArgs()] }));
+      if (wroteTeam) log(await invoke<string>("run_sync", { args: ["team", "edit", entry.name, ...editArgs()] }));
       if (nameDirty) await localName!.rename();
       await onSaved();
+      report({ status: "ok", context, title: "Die Änderungen sind gespeichert",
+        text: wroteTeam
+          ? (nameDirty ? "Die Zugangsdaten gelten für alle im Team, der neue Name nur bei dir." : "Sie gelten für alle im Team.")
+          : "Der neue Name gilt nur bei dir." });
     } catch (e: any) {
       log(String(e));
-      setError(String(e));
+      report(syncErrorOutcome(context, "Die Änderungen wurden nicht gespeichert", e));
     } finally {
       setSaving(false);
     }

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ClientSummary, ImportRow, NAME_RE, RunStream, TeamEntry } from "./types";
 import TeamEntryEditor, { TEAM_FIELDS } from "./TeamEntryEditor";
+import { Outcome } from "./ResultBar";
 
 // TEAM (admins only — `admin: true` in the local settings): the team file colleagues
 // import from. Every change goes through `mandos team …`, which refuses to write if
@@ -16,10 +17,11 @@ interface Props {
   isRunning: boolean;
   clients: ClientSummary[];
   log: (s: string) => void;
+  report: (o: Outcome) => void;
   onChanged: () => void | Promise<void>; // a team edit was written: the app pulls it in
 }
 
-export default function TeamView({ runStream, isRunning, clients, log, onChanged }: Props) {
+export default function TeamView({ runStream, isRunning, clients, log, report, onChanged }: Props) {
   const [entries, setEntries] = useState<TeamEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null); // team name, or "+new"
@@ -145,7 +147,7 @@ export default function TeamView({ runStream, isRunning, clients, log, onChanged
           <div className="detail-card-title">Team-Eintrag: {current.name}</div>
           {current.problem && <p className="form-hint error">{current.problem}</p>}
           <p className="form-hint mono small">ID {current.id || "—"}</p>
-          <TeamEntryEditor entry={current} isRunning={isRunning} log={log} onSaved={saved} />
+          <TeamEntryEditor entry={current} isRunning={isRunning} log={log} report={report} onSaved={saved} />
           <div className="field-grid">
             <label className="field-row">
               <span className="field-label">Team-Name ändern (die ID bleibt)</span>

@@ -418,7 +418,6 @@ function App() {
     await loadTeamEntry();
     setSyncTick((n) => n + 1); // reload the fields under the (possibly new) name
     setEditing(false);
-    setResult({ status: "ok", context: `Kundendaten · ${newName || selected}`, title: "Die Änderungen sind gespeichert" });
   };
 
   const checkCloud = async (name = selected) => {
@@ -823,6 +822,7 @@ function App() {
                       entry={teamEntry}
                       isRunning={isRunning}
                       log={log}
+                      report={setResult}
                       onSaved={teamSaved}
                       localName={{ from: selected, to: newName, ok: nameOk, rename: renameLocal, reset: () => setNameDraft(selected) }}
                     />
@@ -923,11 +923,11 @@ function App() {
           )}
 
           {view === "team" && config?.admin && (
-            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} onChanged={refreshClients} />
+            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} report={setResult} onChanged={refreshClients} />
           )}
 
           {view === "access" && config?.admin && (
-            <AccessView runStream={runStream} isRunning={isRunning} log={log} />
+            <AccessView runStream={runStream} isRunning={isRunning} log={log} report={setResult} />
           )}
 
           {/* ---- Config ---- */}
