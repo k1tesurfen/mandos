@@ -42,16 +42,31 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
-// One label/value row. Empty values show a dash (or `empty`) and nothing to copy.
-export function Fact({ label, value, empty, copy = true, mono = true }: {
-  label: string; value?: string; empty?: string; copy?: boolean; mono?: boolean;
+// What mandos knows about a value: checked and found, missing, searching …
+export interface FactNote {
+  tone: "ok" | "warn" | "err" | "muted" | "busy";
+  text: string;
+  action?: { label: string; onClick: () => void };
+}
+
+// One label/value row. Empty values show a dash (or `empty`) and nothing to copy; a
+// `note` goes on its own line under the value.
+export function Fact({ label, value, empty, copy = true, mono = true, note }: {
+  label: string; value?: string; empty?: string; copy?: boolean; mono?: boolean; note?: FactNote;
 }) {
   const v = (value || "").trim();
   return (
     <div className="fact">
       <span className="fact-label">{label}</span>
-      <span className={`fact-value ${mono && v ? "mono" : ""} ${v ? "" : "empty"}`} title={v || undefined}>{v || empty || "—"}</span>
+      <span className={`fact-value ${mono && v ? "mono" : ""} ${v ? "" : "empty"}`} title={v || undefined}>{v || (empty ?? "—")}</span>
       {copy && v ? <CopyButton value={v} label={label} /> : <span />}
+      {note && (
+        <span className={`fact-note ${note.tone}`}>
+          {note.tone === "busy" && <span className="mini-spin" />}
+          {note.text}
+          {note.action && <> · <button className="link-btn" onClick={note.action.onClick}>{note.action.label}</button></>}
+        </span>
+      )}
     </div>
   );
 }

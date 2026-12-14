@@ -41,7 +41,7 @@ case "${rest[*]}" in
   "sh -s") cat > /dev/null
     printf 'WPI\t/html/site-a\t7.1.2\thttps://www.site-a.de\n'
     printf 'WPI\t/html/site-a/staging\t7.1.2\thttps://staging.site-a.de\n'
-    printf 'WPI\t/html/site-b\t6.9\t\n' ;;
+    [ -n "$FAKE_WP_ONE" ] || printf 'WPI\t/html/site-b\t6.9\t\n' ;;
 esac
 exit 0
 `

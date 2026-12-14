@@ -117,6 +117,11 @@ All other `team` subcommands (`assign-ids`, `add`, `set`, `unset`, `rename`, `re
 | `cloud base` | the Drive projects root (`cloud_base`); **may be empty** | `0` (even when empty) | `config_cloud_base`, GUI `get_setup_status` |
 | `cloud path <name>` | the client's Drive **project folder** (`<cloud_base>/<cloud_folder\|domain>`) | `0`; `1` if neither field / no cloud_base | mandos GUI (wpsite resolves its own dirs) |
 | `cloud available <name>` | `available` / `unavailable` | `0` project folder exists / `1` not | mandos GUI |
+| `cloud follow <name> <domain>` | nothing (a line on stderr) | `0` changed or already so; `1` the folder `<cloud_base>/<domain>` doesn't exist, or the team file couldn't be written — **nothing changed** | wpsite `_backup_track_domain` (site moved to a new domain) |
+
+`cloud follow` (0.5.x, additive) sets `cloud_folder` and `domain` to `<domain>`; for a
+team client in the TEAM file (no admin switch needed), so the next import keeps it. On
+exit 1 the caller may fall back to `client set` (local only).
 
 **0.2.0 (breaking, coordinated):** `cloud path` used to print `<…>/100_Backup` — wpsite's
 backup subfolder — and honoured a `cloud_dir` override and `MANDOS_CLOUD_SUBDIR`. Backups
@@ -180,6 +185,8 @@ flags you pass" merge behavior. (0.4.0 adds `--mstudio-user` and `--admin yes|no
   Since 0.3.0 it leaves the shared connection open (ControlPersist, per-user socket dir)
   instead of closing it on exit, and runs with `BatchMode=yes` when stdin isn't a
   terminal.
+- **`server scan` and `cloud folders`** (0.5.x) serve the GUI's *Neuer Kunde*; their
+  `--json` shape and wording are free to change.
 - **The agent-facing commands added in 0.3.0** — `wp`, `client find`, `mux status|close`,
   `help agents` — are additive and not consumed by wpsite. Agents rely on them (see
   `mandos help agents`), so change them deliberately, but they aren't frozen here.

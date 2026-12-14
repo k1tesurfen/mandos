@@ -103,6 +103,8 @@ func TestHelpEverywhere(t *testing.T) {
 		{"ssh", "--help"}, {"wp", "--help"}, {"wp", "-h"}, {"help", "wp"}, {"help", "agents"},
 		{"mux", "--help"}, {"mux", "status", "--help"}, {"mux", "close", "-h"},
 		{"cloud", "--help"}, {"cloud", "base", "--help"}, {"cloud", "path", "--help"}, {"cloud", "available", "-h"},
+		{"cloud", "folders", "--help"}, {"cloud", "follow", "--help"}, {"cloud", "folders", "--match", "x", "--help"},
+		{"server", "--help"}, {"server", "scan", "--help"}, {"server", "scan", "u@h", "--help"}, {"help", "server", "scan"},
 		{"config", "--help"}, {"config", "path", "--help"}, {"config", "get", "--help"},
 		{"config", "init", "--help"}, {"config", "init", "-h"},
 	}

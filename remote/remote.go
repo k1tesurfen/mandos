@@ -263,10 +263,16 @@ func SetupKey(target, port, identity string) error {
 // InstallKey is SetupKey that also reports whether key login already worked before
 // (nothing was installed) — so callers can say "already fine" vs "installed".
 func InstallKey(target, port, identity string) (already bool, err error) {
+	return InstallKeyOut(target, port, identity, os.Stdout)
+}
+
+// InstallKeyOut is InstallKey with the tools' chatter (ssh-copy-id, ssh-keygen) sent to
+// out instead of stdout — for commands whose stdout is a JSON answer.
+func InstallKeyOut(target, port, identity string, out io.Writer) (already bool, err error) {
 	// With no explicit identity, make sure the user actually has a default key to
 	// install (a fresh Mac has none) — generate one before probing.
 	if identity == "" {
-		if err := ensureLocalKey(); err != nil {
+		if err := ensureLocalKey(out); err != nil {
 			return false, err
 		}
 	}
@@ -291,7 +297,7 @@ func InstallKey(target, port, identity string) (already bool, err error) {
 		a = append(a, target)
 		c := exec.Command("ssh-copy-id", a...)
 		c.Env = append(os.Environ(), apEnv...)
-		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, out, os.Stderr
 		return false, runPrompting(c)
 	}
 
@@ -311,7 +317,7 @@ func InstallKey(target, port, identity string) (already bool, err error) {
 	c := exec.Command("ssh", fallback...)
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin = strings.NewReader(string(data))
-	c.Stdout, c.Stderr = os.Stdout, os.Stderr
+	c.Stdout, c.Stderr = out, os.Stderr
 	return false, runPrompting(c)
 }
 
@@ -408,7 +414,7 @@ func shQuote(s string) string {
 // ensureLocalKey makes sure a default SSH key exists, generating an ed25519 keypair at
 // ~/.ssh/id_ed25519 if the user has none (a fresh Mac). ssh-keygen runs interactively
 // (prompts for a passphrase — Enter twice for none). No-op when a key already exists.
-func ensureLocalKey() error {
+func ensureLocalKey(out io.Writer) error {
 	if _, err := FindPubKey(""); err == nil {
 		return nil
 	}
@@ -435,7 +441,7 @@ func ensureLocalKey() error {
 	defer apCleanup()
 	c := exec.Command("ssh-keygen", "-t", "ed25519", "-f", filepath.Join(sshDir, "id_ed25519"), "-C", comment)
 	c.Env = append(os.Environ(), apEnv...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, out, os.Stderr
 	return runPrompting(c)
 }
 

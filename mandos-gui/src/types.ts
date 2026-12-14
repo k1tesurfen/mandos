@@ -58,3 +58,60 @@ export const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 export const isMstudio = (ssh?: string) => !!ssh && /\.project\.host$/i.test(ssh.slice(ssh.lastIndexOf("@") + 1));
 
 export type RunStream = (args: string[]) => Promise<unknown>;
+
+// `mandos server scan --json` / `mandos cloud folders --json`.
+export interface ScanWP {
+  root: string;
+  version: string;
+  url: string;
+  domain: string;
+  copy: boolean;
+}
+
+export interface FolderSuggest {
+  base: string;     // cloud_base ("" = not configured)
+  mounted: boolean; // Google Drive is mounted
+  domain: string;
+  exact: string;    // the folder named like the domain ("" = none)
+  matches: string[];
+}
+
+export interface ScanResult {
+  target: string;
+  port: string; // "" = 22
+  reach: "ok" | "unreachable";
+  reach_error?: string;
+  login: "ok" | "installed" | "missing" | "mstudio" | "failed" | "timeout" | "skipped";
+  login_error?: string;
+  searched: boolean;
+  wordpress: ScanWP[];
+  wordpress_error?: string;
+  pick: number; // the one real install, -1 = none or several
+  domain: string;
+  cloud: FolderSuggest | null;
+}
+
+// What people paste as an SSH login: user@host, user@host:2222, ssh://user@host:2222,
+// "ssh -p 2222 user@host", "ssh -l user host". Port "" = 22. null = no user@host in it.
+export function parseLogin(s: string): { target: string; port: string } | null {
+  let f = s.trim().split(/\s+/).filter(Boolean);
+  if (f[0] === "ssh") f = f.slice(1);
+  let port = "", user = "", dest = "";
+  for (let i = 0; i < f.length; i++) {
+    const a = f[i];
+    if (a === "-p" && f[i + 1]) { port = f[++i]; continue; }
+    if (/^-p\d+$/.test(a)) { port = a.slice(2); continue; }
+    if (a === "-l" && f[i + 1]) { user = f[++i]; continue; }
+    if (/^-[iJoFEbcDeLmOQRSWw]$/.test(a)) { i++; continue; }
+    if (a.startsWith("-")) continue;
+    if (!dest) dest = a;
+  }
+  dest = dest.replace(/^ssh:\/\//, "").replace(/\/$/, "");
+  const at = dest.lastIndexOf("@");
+  if (at >= 0) { user = dest.slice(0, at); dest = dest.slice(at + 1); }
+  const m = dest.match(/^(.*):(\d+)$/);
+  if (m) { dest = m[1]; port = m[2]; }
+  if (!user || !/^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(dest)) return null;
+  if (port && !(+port >= 1 && +port <= 65535)) return null;
+  return { target: `${user}@${dest}`, port: port === "22" ? "" : port };
+}

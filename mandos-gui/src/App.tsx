@@ -7,12 +7,13 @@ import SortSwitch, { SortMode } from "./SortSwitch";
 import ImportView from "./ImportView";
 import TeamView from "./TeamView";
 import AccessView, { Plan, applyOutcome } from "./AccessView";
-import NewTeamClient from "./NewTeamClient";
-import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
+import NewTeamClient, { NewTeamClientArgs } from "./NewTeamClient";
+import ClientCompletion, { Completion, StepKey, freshSteps, judgeSteps } from "./ClientCompletion";
+import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, ScanResult, TeamEntry, isMstudio } from "./types";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { ActionButton, Fact, MoreMenu, copyText } from "./ClientProfile";
+import { ActionButton, Fact, FactNote, MoreMenu, copyText } from "./ClientProfile";
 import ResultBar, { Outcome, Status } from "./ResultBar";
 import {
   RunResult, cloudErrorOutcome, cloudOutcome, describe, genericOutcome, keyOutcome,
@@ -264,16 +265,23 @@ function App() {
   // Safety net for domain changes: Drive is mounted but this client's project folder
   // isn't there (typically renamed to the new domain, mandos not updated yet). Just a
   // hint — the folder name is the one shown; nothing else is checked.
-  const [missingFolder, setMissingFolder] = useState<string | null>(null);
+  // The same check feeds the status next to "Cloud-Projektordner": found / missing /
+  // not checked (Drive unmounted) — every time the page opens, not only on request.
+  const [cloudState, setCloudState] = useState<{ kind: "ok" | "missing" | "unmounted"; folder: string } | null>(null);
   useEffect(() => {
-    setMissingFolder(null);
     if (view !== "client" || !selected || isRunning) return;
     let stale = false;
     invoke<CloudInfo>("cloud_info", { name: selected })
-      .then((c) => { if (!stale && !c.available && c.base_available) setMissingFolder(c.path.split("/").pop() || c.path); })
-      .catch(() => {}); // no folder/domain set, no cloud base: nothing to hint
+      .then((c) => {
+        if (stale) return;
+        const folder = c.path.split("/").pop() || c.path;
+        setCloudState({ kind: c.available ? "ok" : c.base_available ? "missing" : "unmounted", folder });
+      })
+      .catch(() => { if (!stale) setCloudState(null); }); // no folder/domain set, no cloud base: nothing to say
     return () => { stale = true; };
   }, [selected, view, isRunning, syncTick]);
+  useEffect(() => { setCloudState(null); }, [selected]);
+  const missingFolder = cloudState?.kind === "missing" ? cloudState.folder : null;
 
   // Backend event stream (logs + finished). The `cancelled` guard prevents the
   // classic React.StrictMode double-listener (which doubles every logged line).
@@ -491,8 +499,9 @@ function App() {
   // install the admin's own key there (if asked), then put the keys of everyone with
   // "alle Kunden" on it — no detour through the import, the Team-Datei or the key page.
 
-  const addTeamClient = async (args: string[], teamName: string, withKey: boolean) => {
-    const r = await runStream(args);
+  const addTeamClient = async (a: NewTeamClientArgs) => {
+    const teamName = a.name;
+    const r = await runStream(a.args);
     if (!r || r.code !== 0) return;
     const id = r.output.match(/\(id ([0-9a-f-]{8,})\)/)?.[1];
     // The import that runs after every command may still be busy — mandos serialises
@@ -514,10 +523,11 @@ function App() {
     }
     setSelected(local.name);
     setView("client");
-    if (withKey) {
-      const k = await installKey(local.name, local.ssh || "");
-      if (!k || k.code !== 0) return; // its card says what went wrong; the keys can wait
-    }
+    // Fill in the rest: the scan installs the admin's key (it needs it to search) and
+    // finds WordPress, domain and Drive folder; unambiguous answers go straight into
+    // the team file, the rest is asked on the client's page.
+    await scanClient({ client: local.name, teamName, scanTarget: a.scanTarget, port: a.port,
+      phase: "scanning", steps: freshSteps(), auto: [], fresh: [], ask: null });
     try {
       const people = await invoke<{ all: boolean }[]>("run_json", { args: ["team", "people", "--json"] });
       if (!people.some((p) => p.all)) return;
@@ -539,6 +549,148 @@ function App() {
       }
     };
     await push();
+  };
+
+  // ---- a new team client's missing fields (`mandos server scan`) -------------
+
+  const [completion, setCompletion] = useState<Completion | null>(null);
+
+  // Pull the team file in at once (after a team write) and reload the page.
+  const pullTeam = async () => {
+    await invoke("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
+    const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
+    setClientList(cl);
+    setSyncTick((n) => n + 1);
+  };
+
+  // One `mandos team edit` — "" for wp_root means "no WordPress site".
+  const teamEdit = async (teamName: string, set: Record<string, string>) => {
+    const args = ["team", "edit", teamName];
+    for (const [k, v] of Object.entries(set)) {
+      if (k === "wp_root" && v === "") args.push("--no-wordpress");
+      else args.push(`--${k.replace(/_/g, "-")}`, v);
+    }
+    args.push("--json");
+    log(`$ mandos ${args.join(" ")}\n`);
+    await invoke("run_json", { args });
+  };
+
+  const scanClient = async (base: Completion) => {
+    const context = `Neuer Kunde · ${base.client}`;
+    let c: Completion = { ...base, phase: "scanning", steps: freshSteps(), scan: undefined, auto: [], fresh: [], ask: null, folders: undefined };
+    if (!base.scanTarget) { // mStudio without the admin's own login
+      setCompletion({ ...c, phase: "review", steps: { ...freshSteps(), reach: { state: "wait", text: "nicht untersucht – kein mStudio-Login eingetragen" } } });
+      return;
+    }
+    setIsRunning(true);
+    setCompletion(c);
+    setResult(runningOutcome(context, "mandos untersucht den Server …",
+      "WordPress-Verzeichnis, Live-Domain und Drive-Ordner. Fehlt dein Schlüssel dort noch, fragt gleich ein Dialog nach dem Server-Passwort."));
+    const order: StepKey[] = ["reach", "login", "wordpress", "cloud"];
+    const un = await listen<string>("mandos-progress", (e) => {
+      const m = e.payload.match(/^scan: (reach|login|wordpress|cloud) /);
+      if (!m) return;
+      const k = m[1] as StepKey;
+      setCompletion((cur) => {
+        if (!cur || cur.phase !== "scanning") return cur;
+        const steps = { ...cur.steps };
+        order.forEach((o, i) => { if (i < order.indexOf(k) && steps[o].state === "run") steps[o] = { state: "ok", text: "" }; });
+        if (steps[k].state === "wait") steps[k] = { state: "run", text: "" };
+        if (k === "login" && /installing/.test(e.payload)) steps.login = { state: "run", text: "Dein Schlüssel fehlt dort noch – bitte im Dialog das Server-Passwort eingeben." };
+        return { ...cur, steps };
+      });
+    });
+    let s: ScanResult;
+    try {
+      s = await invoke<ScanResult>("run_json_progress", { args: ["server", "scan", base.scanTarget, "--json"] });
+    } catch (err: any) {
+      un();
+      log(`[Fehler] ${err}\n`);
+      setCompletion({ ...c, phase: "review", steps: { ...freshSteps(), reach: { state: "err", text: String(err) } } });
+      setResult(syncErrorOutcome(context, "Die Server-Untersuchung lief nicht", err));
+      setIsRunning(false);
+      return;
+    }
+    un();
+    const set: Record<string, string> = {};
+    const auto: string[] = [];
+    let ask: Completion["ask"] = null;
+    if (s.reach === "ok" && s.port !== base.port) { set.port = s.port || "22"; auto.push(`Port ${s.port || "22"}`); }
+    const w = s.pick >= 0 ? s.wordpress[s.pick] : null;
+    if (w) {
+      set.wp_root = w.root;
+      auto.push(`WordPress ${w.root}`);
+      if (w.domain) { set.domain = w.domain; auto.push(`Live-Domain ${w.domain}`); } else ask = "domain";
+    } else if (s.searched) ask = "wp";
+    const f = s.cloud || undefined;
+    if (f?.exact) { set.cloud_folder = f.exact; auto.push(`Drive-Ordner „${f.exact}“ ✓`); }
+    else if (!ask && f && f.mounted && f.domain) ask = "folder";
+    c = { ...c, phase: "review", scan: s, steps: judgeSteps(s, /:\d+$/.test(base.scanTarget)), ask, folders: f, auto, fresh: Object.keys(set) };
+    try {
+      if (Object.keys(set).length) {
+        await teamEdit(base.teamName, set);
+        await pullTeam();
+      }
+      setCompletion(c);
+      const failed = s.reach !== "ok" || !s.searched;
+      setResult(failed
+        ? { status: "warn", context, title: `„${base.client}“ ist angelegt, aber noch unvollständig`, text: "mandos konnte den Server nicht untersuchen – was fehlt, steht auf der Kundenseite." }
+        : ask
+        ? { status: "warn", context, title: "Fast fertig: eine Frage ist offen", text: <>{auto.length ? `Eingetragen: ${auto.join(" · ")}. ` : ""}Bitte auf der Kundenseite auswählen.</> }
+        : { status: "ok", context, title: "Zugangsdaten vollständig", text: `Eingetragen, für alle: ${auto.join(" · ")}` });
+    } catch (err: any) {
+      log(`[Fehler] ${err}\n`);
+      setCompletion({ ...c, auto: [], fresh: [] });
+      setResult(syncErrorOutcome(context, "Gefunden, aber nicht in die Team-Datei geschrieben", err));
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const applyCompletion = async (set: Record<string, string>, patch: Partial<Completion>, said: string) => {
+    const cur = completion;
+    if (!cur) return;
+    const context = `Neuer Kunde · ${cur.client}`;
+    if (Object.keys(set).length === 0) {
+      setCompletion({ ...cur, ...patch });
+      if (said) setResult({ status: "ok", context, title: said });
+      return;
+    }
+    setIsRunning(true);
+    try {
+      await teamEdit(cur.teamName, set);
+      await pullTeam();
+      setCompletion({ ...cur, ...patch, fresh: [...new Set([...cur.fresh, ...Object.keys(set)])], auto: [...cur.auto, said] });
+      setResult({ status: "ok", context, title: "Gespeichert – für alle", text: said });
+    } catch (err: any) {
+      log(`[Fehler] ${err}\n`);
+      setResult(syncErrorOutcome(context, "Nicht gespeichert", err));
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  // A folder found only through the live domain: write its name down (team clients:
+  // in the team file, for everyone), so a later domain change can't lose it.
+  const adoptFolder = async (folder: string) => {
+    if (!selected || isRunning) return;
+    const context = `Kundendaten · ${selected}`;
+    setIsRunning(true);
+    try {
+      if (isTeamClient && teamEntry) {
+        await teamEdit(teamEntry.name, { cloud_folder: folder });
+        await pullTeam();
+      } else {
+        log(`\n${await invoke<string>("save_client", { name: selected, changes: { cloud_folder: folder } })}\n`);
+        await loadClientFields(selected);
+      }
+      setResult({ status: "ok", context, title: `Drive-Ordner „${folder}“ eingetragen`, text: isTeamClient ? "In der Team-Datei – für alle." : undefined });
+    } catch (err: any) {
+      log(`[Fehler] ${err}\n`);
+      setResult(syncErrorOutcome(context, "Nicht eingetragen", err));
+    } finally {
+      setIsRunning(false);
+    }
   };
 
   // ---- config --------------------------------------------------------------
@@ -567,6 +719,30 @@ function App() {
   const goAccess = () => { if (!isRunning) { setView("access"); } };
 
   // ---- header text ---------------------------------------------------------
+
+  // ---- the client page's field statuses -----------------------------------
+  const comp = completion && completion.client === selected ? completion : null;
+  const scanningHere = comp?.phase === "scanning";
+  const fieldNote = (k: string): FactNote | undefined => {
+    if (scanningHere && !orig[k]) return { tone: "busy", text: "wird gesucht …" };
+    if (comp && comp.fresh.includes(k) && orig[k]) return { tone: "ok", text: "von mandos gefunden und eingetragen" };
+    return undefined;
+  };
+  const cloudNote = (): FactNote | undefined => {
+    if (scanningHere && !orig.cloud_folder) return { tone: "busy", text: "wird gesucht …" };
+    if (!cloudState) return undefined; // nothing set to look for, or no Drive configured
+    const canWrite = !isTeamClient || (adminEditsTeam && !!teamEntry);
+    if (orig.cloud_folder) {
+      return cloudState.kind === "ok" ? { tone: "ok", text: "✓ in Google Drive vorhanden" }
+        : cloudState.kind === "missing" ? { tone: "err", text: "✕ in Google Drive nicht gefunden (umbenannt?)" }
+        : { tone: "muted", text: "nicht geprüft – Google Drive ist nicht eingehängt" };
+    }
+    return cloudState.kind === "ok"
+      ? { tone: "warn", text: `nicht eingetragen – der Ordner „${cloudState.folder}“ wird nur über die Live-Domain gefunden`,
+          action: canWrite ? { label: "Eintragen", onClick: () => adoptFolder(cloudState.folder) } : undefined }
+      : cloudState.kind === "missing" ? { tone: "err", text: `nicht eingetragen, und in Google Drive heißt keiner „${cloudState.folder}“` }
+      : { tone: "muted", text: "nicht geprüft – Google Drive ist nicht eingehängt" };
+  };
 
   const headerTitle = {
     client: `Kunde: ${selected}`, new: "Neuer Zugang", "team-new": "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Personen & Schlüssel", config: "Konfiguration",
@@ -823,7 +999,18 @@ function App() {
                 </div>
               </div>
 
-              {missingFolder && (
+              {comp && (
+                <ClientCompletion
+                  key={comp.client}
+                  c={comp}
+                  isRunning={isRunning}
+                  onApply={applyCompletion}
+                  onRescan={() => scanClient(comp)}
+                  onDismiss={() => setCompletion(null)}
+                  onEdit={() => setEditing(true)}
+                />
+              )}
+              {missingFolder && !comp && (
                 <div className="detail-card warn-card">
                   <div className="detail-card-title">Drive-Ordner nicht gefunden</div>
                   <p className="form-hint">
@@ -868,9 +1055,9 @@ function App() {
                       </div>
                       <div className="fact-list">
                         <div className="fact-head">Website &amp; Ablage</div>
-                        <Fact label="WordPress-Verzeichnis" value={orig.wp_root} empty="keine WordPress-Seite" />
-                        <Fact label="Live-Domain" value={orig.domain} />
-                        <Fact label="Cloud-Projektordner" value={orig.cloud_folder} />
+                        <Fact label="WordPress-Verzeichnis" value={orig.wp_root} empty={scanningHere ? "" : "keine WordPress-Seite"} note={fieldNote("wp_root")} />
+                        <Fact label="Live-Domain" value={orig.domain} empty={scanningHere ? "" : undefined} note={fieldNote("domain")} />
+                        <Fact label="Cloud-Projektordner" value={orig.cloud_folder} empty={scanningHere ? "" : undefined} note={cloudNote()} />
                       </div>
                     </div>
                   </div>
@@ -1000,7 +1187,7 @@ function App() {
           )}
 
           {view === "team-new" && config?.admin && (
-            <NewTeamClient isRunning={isRunning} onAdd={addTeamClient} goLocal={goNew} />
+            <NewTeamClient isRunning={isRunning} mstudioUser={config?.mstudio_user || ""} onAdd={addTeamClient} goLocal={goNew} />
           )}
 
           {view === "team" && config?.admin && (

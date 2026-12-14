@@ -21,6 +21,10 @@
   --color-danger-hover: oklch(0.3184 0.3089 25.24);
   --color-danger-bg: oklch(0.8691 0.0699 25.24);     /* light red — destructive card bg (aule failure-bg) */
   --color-success: #28a745;
+  /* Outcome colours (result bar, field statuses, the new-client checks) */
+  --res-ok: oklch(0.56 0.14 150);   --res-ok-bg: oklch(0.94 0.05 150);   --res-ok-ink: oklch(0.38 0.1 150);
+  --res-warn: oklch(0.76 0.16 75);  --res-warn-bg: oklch(0.95 0.065 88); --res-warn-ink: oklch(0.45 0.1 65);
+  --res-err: oklch(0.56 0.21 27);   --res-err-bg: oklch(0.94 0.045 25);  --res-err-ink: oklch(0.45 0.17 27);
 
   /* Text */
   --text-on-dark: var(--color-off-white);
@@ -741,9 +745,6 @@ body {
    "Ergebnis" = a third of the light panel, "Terminal" = half; the height glides between
    the two. Same place and shape for every action (see ResultBar.tsx). */
 .result-bar {
-  --res-ok: oklch(0.56 0.14 150);   --res-ok-bg: oklch(0.94 0.05 150);   --res-ok-ink: oklch(0.38 0.1 150);
-  --res-warn: oklch(0.76 0.16 75);  --res-warn-bg: oklch(0.95 0.065 88); --res-warn-ink: oklch(0.45 0.1 65);
-  --res-err: oklch(0.56 0.21 27);   --res-err-bg: oklch(0.94 0.045 25);  --res-err-ink: oklch(0.45 0.17 27);
   flex: 0 0 33.333%;
   min-height: 0;
   background-color: var(--color-bg-pane);
@@ -1331,3 +1332,36 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--color-main); outlin
 .sub-head .origin-badge.team { background: var(--color-main); color: var(--color-white); }
 .lock-hint { display: flex; align-items: center; gap: 6px; }
 .lock-hint svg { flex-shrink: 0; }
+
+/* Field status under a fact ("✓ in Google Drive vorhanden", "wird gesucht …"). */
+.fact-note { grid-column: 2 / -1; margin-top: -4px; font-size: 11.5px; line-height: 1.4; color: var(--text-on-light-muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+@container facts (max-width: 560px) { .fact-note { grid-column: 1 / -1; } }
+.fact-note.ok { color: var(--res-ok-ink); }
+.fact-note.warn { color: var(--res-warn-ink); }
+.fact-note.err { color: var(--res-err-ink); }
+.fact-note .link-btn { font-weight: 600; }
+.mini-spin { width: 10px; height: 10px; border: 2px solid rgba(0, 0, 0, 0.15); border-top-color: var(--color-main); border-radius: 50%; animation: spin 0.8s linear infinite; flex: none; }
+
+/* A new team client being completed (ClientCompletion): checks, notes, questions. */
+.scan-checks { display: flex; flex-direction: column; margin: 4px 0 6px; }
+.scan-check { display: grid; grid-template-columns: 24px 1fr; gap: 8px; align-items: start; padding: 6px 0; font-size: 13.5px; }
+.scan-check small { display: block; color: var(--text-on-light-muted); font-size: 12px; margin-top: 2px; user-select: text; }
+.scan-ic { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 800; color: #fff; margin-top: 1px; }
+.scan-check.wait { color: var(--text-on-light-muted); }
+.scan-check.wait .scan-ic { background: var(--color-gray-100); }
+.scan-check.run .scan-ic { border: 2.5px solid var(--color-gray-100); border-top-color: var(--color-main); animation: spin 0.8s linear infinite; }
+.scan-check.ok .scan-ic { background: var(--res-ok); }
+.scan-check.warn .scan-ic { background: var(--res-warn); }
+.scan-check.err .scan-ic { background: var(--res-err); }
+.scan-note { border-radius: var(--radius-sm); padding: 10px 13px; font-size: 13px; line-height: 1.5; margin: 6px 0; }
+.scan-note.ok { background: var(--res-ok-bg); color: var(--res-ok-ink); }
+.scan-ask { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.scan-q { font-size: 13.5px; font-weight: 600; }
+.choice { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 12px; background: var(--color-white); border: 1.5px solid transparent; cursor: pointer; }
+.choice:hover { border-color: var(--color-gray-100); }
+.choice.sel { border-color: var(--color-main); }
+.choice.copy { opacity: 0.65; }
+.choice input[type="radio"] { margin-top: 3px; accent-color: var(--color-main); }
+.choice-t { font-weight: 600; font-size: 13.5px; }
+.choice-m { font-size: 12px; color: var(--text-on-light-muted); margin-top: 2px; }
+.choice .field-input { margin-top: 6px; }

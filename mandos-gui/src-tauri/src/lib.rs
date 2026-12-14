@@ -50,6 +50,53 @@ fn run_json(args: Vec<String>) -> Result<serde_json::Value, String> {
         .map_err(|e| format!("Antwort von mandos ließ sich nicht lesen: {}", e))
 }
 
+// Like run_json, but for slow commands (`server scan`): runs off the main thread, so the
+// window stays responsive, and passes every stderr line on as a `mandos-progress` event
+// (and to the log) while it runs. Returns the parsed stdout; a non-zero exit returns
+// the last stderr line.
+#[tauri::command]
+async fn run_json_progress(app: tauri::AppHandle, args: Vec<String>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = app.emit("mandos-log", format!("$ mandos {}\n", args.join(" ")));
+        let mut child = Command::new(MANDOS_BIN)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("PATH", PATH_ENV)
+            .spawn()
+            .map_err(|e| format!("mandos konnte nicht ausgeführt werden: {}", e))?;
+        let stderr = child.stderr.take();
+        let a = app.clone();
+        let err_h = std::thread::spawn(move || {
+            let mut last = String::new();
+            if let Some(err) = stderr {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    let _ = a.emit("mandos-log", format!("{}\n", line));
+                    let _ = a.emit("mandos-progress", line.clone());
+                    if !line.trim().is_empty() {
+                        last = line;
+                    }
+                }
+            }
+            last
+        });
+        let mut stdout = String::new();
+        if let Some(mut out) = child.stdout.take() {
+            use std::io::Read;
+            let _ = out.read_to_string(&mut stdout);
+        }
+        let last = err_h.join().unwrap_or_default();
+        let status = child.wait().map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err(last.trim().to_string());
+        }
+        serde_json::from_str::<serde_json::Value>(&stdout)
+            .map_err(|e| format!("Antwort von mandos ließ sich nicht lesen: {}", e))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // Run `mandos <args…>` to completion and return its combined output (for short
 // multi-step edits like a team entry save). A non-zero exit returns the output as error.
 #[tauri::command]
@@ -345,6 +392,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             run_json,
+            run_json_progress,
             run_sync,
             get_client,
             get_config,

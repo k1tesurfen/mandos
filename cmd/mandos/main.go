@@ -56,6 +56,8 @@ func main() {
 		cmdTeam(args[1:])
 	case "cloud":
 		cmdCloud(args[1:])
+	case "server":
+		cmdServer(args[1:])
 	case "config":
 		cmdConfig(args[1:])
 	case "askpass":
@@ -687,6 +689,15 @@ func cmdCloud(args []string) {
 			die("%v", err)
 		}
 		fmt.Println(base)
+		return
+	}
+	switch args[0] {
+	case "folders":
+		cloudFolders(args[1:])
+		return
+	case "follow":
+		teamSync()
+		cloudFollow(args[1:])
 		return
 	}
 	if args[0] != "path" && args[0] != "available" {
@@ -1371,6 +1382,10 @@ to remove their copy; nobody loses anything silently.
   base                 the Drive projects root (cloud_base); empty when unset
   path <name>          the client's project folder: <cloud_base>/<cloud_folder|domain>
   available <name>     exit 0 if that folder exists (Drive mounted), else 1
+  folders [--match <domain>] [--json]
+                       the project folders on the Drive (those that fit a domain)
+  follow <name> <domain>
+                       the site moved: use the existing folder <domain> from now on
 
 mandos never creates a project folder, and doesn't know what tools keep inside it.
 `,
@@ -1387,6 +1402,44 @@ Prints the client's project folder: <cloud_base>/<cloud_folder>, else
 
 Prints "available" + exit 0 when the client's project folder exists; otherwise
 "unavailable" + exit 1 (folder missing, Drive unmounted, or not configured).
+`,
+	"cloud folders": `Usage: mandos cloud folders [--match <domain>] [--json]
+
+Lists the project folders under cloud_base, one per line. With --match only those that
+fit the domain (separator-insensitive, the folder named exactly like it first, max 9).
+--json: {"base", "mounted", "domain", "exact", "matches"} — exact is the folder named
+like the domain ("" = none); mounted false = Google Drive isn't mounted (exit 0).
+`,
+	"cloud follow": `Usage: mandos cloud follow <name> <new-domain>
+
+The site moved to <new-domain> and its project folder <cloud_base>/<new-domain> exists:
+sets cloud_folder and domain to it. For a team client the team file is changed — for
+everyone, so the next import doesn't undo it (no admin switch needed: it only ever
+follows a folder that exists). Exits 1 and changes nothing when the folder is missing.
+wpsite runs it when a backup shows that the site lives on a new domain.
+`,
+	"server": `Usage: mandos server <subcommand>
+
+  scan <ssh-login> [--port <n>] [--identity <key>] [--no-key] [--json]
+                       find out what the server holds: reachable, key login,
+                       WordPress installs, live domain, Drive project folder
+`,
+	"server scan": `Usage: mandos server scan <ssh-login> [--port <n>] [--identity <key>] [--no-key] [--json]
+
+Everything mandos can learn from an SSH login, for a new client — nothing is written:
+
+  1. reachable?   port 22 (or the one given); without a port also 2222 and 222
+  2. key login    installs your key once if it doesn't work yet (the server may ask for
+                  its password — a dialog without a terminal); --no-key: don't
+  3. WordPress    every install below the usual web roots; copies (staging, backup, old …)
+                  are marked; exactly one real site = the pick
+  4. domain       from the pick's home URL (wp-cli on the server), without www.
+  5. folder       the Drive project folders that fit the domain (exact one first)
+
+<ssh-login> is what you'd paste: user@host, user@host:2222, ssh://user@host:2222,
+"ssh -p 2222 user@host". Progress lines go to stderr ("scan: <step> …"). --json prints
+{target, port, reach, login, searched, wordpress[], pick, domain, cloud} and exits 0
+whenever the scan ran — also when the server didn't answer (reach: "unreachable").
 `,
 	"config": `Usage: mandos config <subcommand>
 
@@ -1459,6 +1512,10 @@ Usage: mandos <command> …
   cloud base                                 print the Drive projects root (cloud_base)
   cloud path <name>                          print the client's Drive project folder
   cloud available <name>                     exit 0 if that folder exists, else 1
+  cloud folders [--match <domain>]           the Drive project folders (fitting a domain)
+  cloud follow <name> <domain>               the site moved: use the folder <domain>
+
+  server scan <ssh-login> [--json]           reachable? key login, WordPress, domain, folder
 
   config path                                show resolved config + cloud paths
   config get <key>                           print one resolved value (machine-readable)

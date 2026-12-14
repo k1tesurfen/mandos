@@ -1,28 +1,30 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { NAME_RE, TeamEntry } from "./types";
-import { TEAM_FIELDS } from "./TeamEntryEditor";
+import { NAME_RE, TeamEntry, parseLogin } from "./types";
 
-// NEUER KUNDE (admins only): a client for the whole team — one `mandos team add`. The
-// app then pulls it in right away (App.addTeamClient), opens its page, installs the
-// admin's own key if asked, and puts the keys of everyone with "alle Kunden" on it.
+// NEUER KUNDE (admins only): name + SSH login is all it takes. The client goes into the
+// team file at once (App.addTeamClient), its page opens, and mandos fills in the rest
+// there in the background (`mandos server scan`: key, WordPress, domain, Drive folder).
 
-type Draft = Record<string, string>;
-const emptyDraft = (): Draft => Object.fromEntries(TEAM_FIELDS.map((f) => [f.key, ""]));
+export interface NewTeamClientArgs {
+  name: string;
+  args: string[];          // the `mandos team add …` command
+  scanTarget: string | null; // what `server scan` gets (null = can't scan)
+  port: string;            // the port written now ("" = 22)
+}
 
 interface Props {
   isRunning: boolean;
-  onAdd: (args: string[], name: string, installKey: boolean) => Promise<void>;
+  mstudioUser: string;
+  onAdd: (a: NewTeamClientArgs) => Promise<void>;
   goLocal: () => void;
 }
 
-export default function NewTeamClient({ isRunning, onAdd, goLocal }: Props) {
+export default function NewTeamClient({ isRunning, mstudioUser, onAdd, goLocal }: Props) {
   const [names, setNames] = useState<string[]>([]);
-  const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"ssh" | "mstudio">("ssh");
-  const [noWP, setNoWP] = useState(false);
-  const [installKey, setInstallKey] = useState(true);
+  const [login, setLogin] = useState("");
 
   useEffect(() => {
     if (isRunning) return;
@@ -31,21 +33,28 @@ export default function NewTeamClient({ isRunning, onAdd, goLocal }: Props) {
       .catch(() => setNames([]));
   }, [isRunning]);
 
-  const t = (k: string) => (draft[k] || "").trim();
   const nameValid = NAME_RE.test(name);
   const nameTaken = names.includes(name);
-  const ready = nameValid && !nameTaken && t(kind) !== "" && (noWP || t("wp_root").startsWith("/"));
+  const raw = login.trim();
+  const parsed = kind === "ssh" ? parseLogin(raw) : null;
+  const msPart = kind === "mstudio" ? raw.replace(/^ssh\s+/, "") : "";
+  const msValid = /^[^@\s]+@ssh\.[a-z0-9-]+\.project\.host$/i.test(msPart);
+  const ready = nameValid && !nameTaken && (kind === "ssh" ? !!parsed : msValid);
 
   const submit = async () => {
     if (!ready || isRunning) return;
-    const args = ["team", "add", name, `--${kind}`, t(kind)];
-    if (noWP) args.push("--no-wordpress"); else args.push("--wp-root", t("wp_root"));
-    if (kind === "ssh" && t("port")) args.push("--port", t("port"));
-    if (t("domain")) args.push("--domain", t("domain"));
-    if (t("cloud_folder")) args.push("--cloud-folder", t("cloud_folder"));
-    const n = name;
-    await onAdd(args, n, kind === "ssh" && installKey);
-    setName(""); setDraft(emptyDraft()); setNoWP(false); setKind("ssh"); setInstallKey(true);
+    let a: NewTeamClientArgs;
+    if (kind === "ssh" && parsed) {
+      const args = ["team", "add", name, "--ssh", parsed.target, "--no-wordpress"];
+      if (parsed.port) args.push("--port", parsed.port);
+      // An explicit port is the only one tried; without one the scan also tries 2222/222.
+      a = { name, args, port: parsed.port, scanTarget: parsed.port ? `${parsed.target}:${parsed.port}` : parsed.target };
+    } else {
+      a = { name, args: ["team", "add", name, "--mstudio", msPart, "--no-wordpress"], port: "",
+        scanTarget: mstudioUser ? `${mstudioUser}@${msPart}` : null };
+    }
+    await onAdd(a);
+    setName(""); setLogin(""); setKind("ssh");
   };
 
   return (
@@ -53,8 +62,8 @@ export default function NewTeamClient({ isRunning, onAdd, goLocal }: Props) {
       <div className="detail-card">
         <div className="detail-card-title">Kunde fürs Team</div>
         <p className="form-hint">
-          Der Kunde landet in der Team-Datei: bei dir sofort, bei allen anderen automatisch, sobald sie mandos öffnen.
-          Wer unter „Personen &amp; Schlüssel“ Zugang zu allen Kunden hat, bekommt den Schlüssel auf diesem Server gleich mit eingetragen.
+          Name und SSH-Zugang genügen. Der Kunde steht sofort in der Team-Datei (bei den anderen, sobald sie mandos öffnen),
+          seine Seite öffnet sich, und mandos sucht dort WordPress-Verzeichnis, Live-Domain und Drive-Ordner selbst heraus.
           {" "}Nur einen SSH-Zugang für dich selbst? <button className="link-btn" onClick={goLocal} disabled={isRunning}>Neuer Zugang (nur für dich)</button>
         </p>
         <div className="field-grid">
@@ -74,23 +83,28 @@ export default function NewTeamClient({ isRunning, onAdd, goLocal }: Props) {
               <label><input type="radio" checked={kind === "ssh"} onChange={() => setKind("ssh")} /> Agenturserver (ein Konto für alle)</label>
               <label><input type="radio" checked={kind === "mstudio"} onChange={() => setKind("mstudio")} /> mittwald mStudio (jeder mit eigenem Login)</label>
             </div>
-            {kind === "mstudio" && <span className="field-hint">Nur den Teil nach dem Login eintragen, z. B. a-xxxxxx@ssh.cluster.project.host – jede:r setzt automatisch den eigenen mStudio-Login davor.</span>}
           </div>
-          {TEAM_FIELDS.filter((f) => f.key !== (kind === "ssh" ? "mstudio" : "ssh") && !(kind === "mstudio" && f.key === "port") && !(noWP && f.key === "wp_root")).map((f) => (
-            <label className="field-row" key={f.key}>
-              <span className="field-label">{f.label}{(f.key === kind || f.key === "wp_root") && <em className="req">*</em>}</span>
-              <input className="field-input" value={draft[f.key]} placeholder={f.placeholder} spellCheck={false}
-                autoCapitalize="off" autoCorrect="off" onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })} />
-            </label>
-          ))}
-        </div>
-        <label className="checkbox-row"><input type="checkbox" checked={noWP} onChange={(e) => setNoWP(e.target.checked)} /><span>Keine WordPress-Seite</span></label>
-        {kind === "ssh" && (
-          <label className="checkbox-row">
-            <input type="checkbox" checked={installKey} onChange={(e) => setInstallKey(e.target.checked)} />
-            <span>Meinen SSH-Schlüssel gleich dort installieren (fragt ggf. einmal nach dem Server-Passwort)</span>
+          <label className="field-row">
+            <span className="field-label">{kind === "ssh" ? "SSH-Zugang" : "mStudio-Ziel"}<em className="req">*</em></span>
+            <input className="field-input mono" value={login} onChange={(e) => setLogin(e.target.value)} spellCheck={false}
+              autoCapitalize="off" autoCorrect="off"
+              placeholder={kind === "ssh" ? "web1@server.de  ·  ssh -p 2222 web1@server.de" : "a-xxxxxx@ssh.cluster.project.host"} />
+            {kind === "ssh" ? (
+              raw && !parsed
+                ? <span className="field-hint error">Noch kein vollständiges <code>benutzer@server</code>.</span>
+                : parsed
+                ? <span className="field-hint">Erkannt: <code>{parsed.target}</code>{parsed.port ? ` · Port ${parsed.port}` : " · Port 22 (sonst probiert mandos 2222 und 222)"}</span>
+                : <span className="field-hint">So wie du ihn bekommen hast: <code>benutzer@server</code>, <code>server:2222</code> oder der ganze <code>ssh</code>-Befehl.</span>
+            ) : (
+              raw && !msValid
+                ? <span className="field-hint error">Nur den Teil nach deinem Login, z. B. <code>a-xxxxxx@ssh.cluster.project.host</code>.</span>
+                : <span className="field-hint">
+                    Nur den Teil nach dem Login – jede:r setzt den eigenen mStudio-Login davor.
+                    {!mstudioUser && " Dein mStudio-Login ist nicht eingetragen (Einstellungen), deshalb kann mandos den Server nicht selbst untersuchen."}
+                  </span>
+            )}
           </label>
-        )}
+        </div>
         <div className="detail-actions">
           <button className="btn-primary" onClick={submit} disabled={!ready || isRunning}>Kunde anlegen</button>
         </div>

@@ -65,9 +65,19 @@ the user's mStudio profile, so `setup-key` refuses them. In the GUI a team clien
 fields are read-only for colleagues (only the local name is editable, inline in its
 form); admins edit them on the client's page through `TeamEntryEditor` (= one `team edit
 --json`, no preview/confirm step — the result card lists the changes). Admins add team
-clients from the sidebar's "Neuer Kunde" (`NewTeamClient` → `team add`, then import,
-open the page, optional `setup-key`, keys for `access: all` people); "Neuer Zugang ·
-nur für dich" is the LOCAL `client add` (never the team file). The GUI runs `client import --auto` on start/focus/after team
+clients from the sidebar's "Neuer Kunde": name + SSH login only (`NewTeamClient` → `team
+add --no-wordpress`, import, open the page), then `ClientCompletion` fills in the rest
+from `mandos server scan --json` (reachable — port 22, else 2222/222 —, the admin's key
+installed once via the askpass dialog, `remote.FindWordPress`, domain from the home URL,
+Drive folders): unambiguous answers go straight into the team file (`team edit`), the
+rest is a question card; finally keys for `access: all` people. Found values are ALWAYS
+written — `domain` and `cloud_folder` even when the folder is named like the domain
+(user decision 2026-12-14: a saved folder survives domain changes; the client page shows
+for every client whether its folder exists in Drive). "Neuer Zugang · nur für dich" is
+the LOCAL `client add` (never the team file). `mandos cloud follow <name> <domain>`
+(wpsite after a backup that shows a new domain whose folder exists) changes a team
+client in the TEAM file, without the admin switch — a local `client set` would be undone
+by the next import. The GUI runs `client import --auto` on start/focus/after team
 edits, and the CLI runs the same before reading commands (`cmd/mandos/sync.go`:
 silent, stamp-skipped, 3 s Drive read limit, flock, never fails a command,
 `MANDOS_NO_SYNC=1` off): only Create/Update, every decision (clash, gone, mStudio

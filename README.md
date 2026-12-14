@@ -106,6 +106,12 @@ mandos team edit acme --mstudio a-x@ssh.lashorst.project.host   # several fields
 mandos team set|unset|rename|remove …    # every write re-checks the file didn't change
 ```
 
+In the GUI, *Neuer Kunde* needs only a name and the SSH login: the client is in the team
+file at once, and mandos finds the rest itself (`mandos server scan <login>`: port,
+your key — the server password once —, the WordPress install, the live domain, the Drive
+project folder). Anything ambiguous (several sites, several folders) is asked on the
+client's page.
+
 **Personen & Schlüssel (keys for colleagues, no passwords):** colleagues send you their
 public key (`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Personen & Schlüssel*
 view and tick their clients — saving puts the keys on the servers right away. On the
