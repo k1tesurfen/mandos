@@ -1,6 +1,6 @@
 [package]
 name = "mandos-gui"
-version = "0.4.1"
+version = "0.5.0"
 description = "mandos – Kunden & Zugänge"
 authors = ["artismedia"]
 edition = "2021"
