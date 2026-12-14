@@ -705,7 +705,7 @@ function App() {
                 <li>
                   <button className={`nav-item ${view === "team-new" ? "active" : ""}`} onClick={goTeamNew} disabled={isRunning}
                     title="Einen Kunden fürs ganze Team anlegen">
-                    <span className="client-icon"><Icon name="person_add" /></span>
+                    <span className="client-icon"><Icon name="cloud_add" /></span>
                     <span>Neuer Kunde</span>
                   </button>
                 </li>
@@ -713,7 +713,7 @@ function App() {
               <li>
                 <button className={`nav-item ${view === "new" ? "active" : ""}`} onClick={goNew} disabled={isRunning}
                   title="Ein SSH-Zugang nur für dich – nicht in der Team-Datei">
-                  <span className="client-icon"><Icon name="terminal" /></span>
+                  <span className="client-icon"><Icon name="person_add" /></span>
                   <span className="nav-label">Neuer Zugang<span className="nav-sub">nur für dich</span></span>
                 </button>
               </li>
