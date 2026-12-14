@@ -100,7 +100,9 @@ export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved
       await onSaved();
       const rows = [
         ...(nameDirty ? [`Name: ${localName!.from} → ${localName!.to} (nur bei dir)`] : []),
-        ...changed.map((c) => `${FIELD_LABEL[c.Key] || c.Key}: ${c.From || "—"} → ${c.To || "entfernt"}`),
+        ...changed.map((c) => c.Key === "access_dropped"
+          ? `Aus dem Schlüssel-Zugang von ${c.From} entfernt (mStudio läuft über das eigene mStudio-Profil)`
+          : `${FIELD_LABEL[c.Key] || c.Key}: ${c.From || "—"} → ${c.To || "entfernt"}`),
       ];
       const scope = changed.length > 0
         ? (nameDirty ? "Die Zugangsdaten gelten für alle im Team, der neue Name nur bei dir." : "Das gilt für alle im Team – bei den anderen kommt es automatisch an.")

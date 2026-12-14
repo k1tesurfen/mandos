@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -39,15 +40,18 @@ func NewID() string {
 
 // edit applies fn to the clients mapping of the team file and writes it back safely.
 func edit(path string, fn func(cn *yaml.Node) error) error {
-	return editTop(path, func(top *yaml.Node) error {
-		cn := mapGet(top, "clients")
-		if cn == nil || cn.Kind != yaml.MappingNode { // absent, or `clients:` with nothing under it
-			cn = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
-			mapSet(top, "clients", cn)
-		}
-		cn.Style &^= yaml.FlowStyle
-		return fn(cn)
-	})
+	return editTop(path, func(top *yaml.Node) error { return fn(clientsNode(top)) })
+}
+
+// clientsNode is the clients mapping of the top-level node (created when missing).
+func clientsNode(top *yaml.Node) *yaml.Node {
+	cn := mapGet(top, "clients")
+	if cn == nil || cn.Kind != yaml.MappingNode { // absent, or `clients:` with nothing under it
+		cn = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapSet(top, "clients", cn)
+	}
+	cn.Style &^= yaml.FlowStyle
+	return cn
 }
 
 // editTop applies fn to the team file's top-level mapping and writes it back safely.
@@ -202,6 +206,11 @@ func Set(path, name, key, value string) error {
 // target switches the access type: --mstudio drops ssh and port, --ssh drops mstudio
 // (and its port, unless a port is given too) — the id stays. dryRun computes the
 // changes without writing. Returns the changes, sorted by key.
+//
+// Switching to mStudio also takes the client's id out of every person's access list in
+// the same write (keys never go to mStudio — access there comes from each person's
+// mStudio profile): that change comes last, as Change{Key: AccessDropped, From: the
+// people's names, comma-separated}.
 func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, error) {
 	for k := range set {
 		if !allowedKeys[k] {
@@ -216,7 +225,8 @@ func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, er
 		want[k] = v
 	}
 	var changes []Change
-	err := edit(path, func(cn *yaml.Node) error {
+	err := editTop(path, func(top *yaml.Node) error {
+		cn := clientsNode(top)
 		m := mapGet(cn, name)
 		if m == nil {
 			return fmt.Errorf("the team file has no client %q", name)
@@ -261,6 +271,11 @@ func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, er
 		if err := check(name, m); err != nil {
 			return err
 		}
+		if oldKey == "ssh" {
+			if who := dropAccess(top, str(m, "id")); len(who) > 0 {
+				changes = append(changes, Change{AccessDropped, strings.Join(who, ", "), ""})
+			}
+		}
 		if dryRun || len(changes) == 0 {
 			return errNoWrite
 		}
@@ -270,6 +285,38 @@ func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, er
 		err = nil
 	}
 	return changes, err
+}
+
+// AccessDropped is the Change key of Modify for people who lost a client from their
+// access list because it moved to mStudio.
+const AccessDropped = "access_dropped"
+
+// dropAccess removes id from every person's access LIST (access: all stays as it is)
+// and returns the names of the people it was removed from.
+func dropAccess(top *yaml.Node, id string) []string {
+	pn := mapGet(top, "people")
+	if id == "" || pn == nil || pn.Kind != yaml.MappingNode {
+		return nil
+	}
+	var who []string
+	for i := 0; i+1 < len(pn.Content); i += 2 {
+		a := mapGet(pn.Content[i+1], "access")
+		if a == nil || a.Kind != yaml.SequenceNode {
+			continue
+		}
+		kept := a.Content[:0:0]
+		for _, n := range a.Content {
+			if n.Kind == yaml.ScalarNode && n.Value == id {
+				continue
+			}
+			kept = append(kept, n)
+		}
+		if len(kept) != len(a.Content) {
+			a.Content = kept
+			who = append(who, pn.Content[i].Value)
+		}
+	}
+	return who
 }
 
 // errNoWrite makes edit stop before writing (dry run, or nothing changed).

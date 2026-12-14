@@ -179,3 +179,43 @@ func TestTidy(t *testing.T) {
 		t.Error("tidy is not idempotent")
 	}
 }
+
+// Moving a client to mStudio takes it out of every person's access list in the same
+// write (keys never go there); access: all and other ids stay.
+func TestModifyToMstudioDropsAccess(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "team.yml")
+	os.WriteFile(f, []byte("clients:\n  zeta:\n    id: "+idA+"\n    ssh: u@zeta\n    port: \"2222\"\n  eta:\n    id: "+idB+"\n    ssh: u@eta\n"+
+		"people:\n  anna:\n    keys: []\n    access: ["+idA+", "+idB+"]\n  bob:\n    keys: []\n    access: ["+idA+"]\n  cleo:\n    keys: []\n    access: all\n"), 0o644)
+	before, _ := os.ReadFile(f)
+	changes, err := Modify(f, "zeta", map[string]string{"mstudio": "a-x@ssh.c.project.host"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := changes[len(changes)-1]
+	if last.Key != AccessDropped || last.From != "anna, bob" {
+		t.Errorf("dry-run changes: %+v", changes)
+	}
+	if after, _ := os.ReadFile(f); string(after) != string(before) {
+		t.Error("dry run wrote")
+	}
+	if _, err := Modify(f, "zeta", map[string]string{"mstudio": "a-x@ssh.c.project.host"}, false); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := LoadPeople(f)
+	if err != nil || len(ps) != 3 {
+		t.Fatalf("people: %v %+v", err, ps)
+	}
+	if len(ps[0].Access) != 1 || ps[0].Access[0] != idB || len(ps[1].Access) != 0 || ps[1].Problem != "" || !ps[2].All {
+		t.Errorf("people after: %+v", ps)
+	}
+	// Back to ssh: nothing about people changes.
+	changes, err = Modify(f, "zeta", map[string]string{"ssh": "u@zeta"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range changes {
+		if c.Key == AccessDropped {
+			t.Errorf("ssh switch touched people: %+v", changes)
+		}
+	}
+}

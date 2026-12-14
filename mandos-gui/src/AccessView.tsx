@@ -102,9 +102,24 @@ export default function AccessView({ isRunning, log, report }: Props) {
     return e ? agentur.filter((x) => accountOf(x) === accountOf(e)) : [];
   };
 
+  // A person's access list can hold clients keys can't go to (any more): moved to mStudio
+  // or gone from the team file. They're not counted or ticked, and the next save of that
+  // person's access drops them.
+  // (A client with a problem in its entry is NOT stale: it's kept, just not shown.)
+  const isStale = (id: string) => {
+    const e = entries.find((x) => x.id === id);
+    return !e || !!e.mstudio || isMstudio(e.ssh);
+  };
+  const valid = (p: Person) => p.access.filter((a) => !isStale(a.id));
+  const stale = (p: Person) => p.access.filter((a) => isStale(a.id));
+  const staleText = (p: Person) => stale(p).map((a) => {
+    const e = entries.find((x) => x.id === a.id);
+    return e ? `${e.name} (jetzt mStudio)` : `${a.name || a.id} (nicht mehr in der Team-Datei)`;
+  }).join(", ");
+
   const current = people.find((p) => p.name === sel);
   const pick = (p: Person) => {
-    setSel(p.name); setAll(p.all); setChosen(new Set(p.access.map((a) => a.id)));
+    setSel(p.name); setAll(p.all); setChosen(new Set(valid(p).map((a) => a.id)));
     setExtraKey(""); setConfirmRemove("");
   };
   const startNew = () => { setSel("+new"); setNewName(""); setNewKey(""); setAll(false); setChosen(new Set()); };
@@ -177,8 +192,8 @@ export default function AccessView({ isRunning, log, report }: Props) {
     for (const s of siblings(id)) { if (on) next.add(s.id!); else next.delete(s.id!); } // one account = one grant
     setChosen(next);
   };
-  const accessDirty = current && (all !== current.all ||
-    (!all && (chosen.size !== current.access.length || current.access.some((a) => !chosen.has(a.id)))));
+  const accessDirty = current && (all !== current.all || (!current.all && stale(current).length > 0) ||
+    (!all && (chosen.size !== valid(current).length || valid(current).some((a) => !chosen.has(a.id)))));
 
   const check = async () => {
     setChecking(true); setPlan(null);
@@ -203,7 +218,10 @@ export default function AccessView({ isRunning, log, report }: Props) {
   };
   const behind = plan?.accounts.filter((a) => a.status === "ok" && changes(a) > 0 && a.outcome !== "written") || [];
 
-  const accessSummary = (p: Person) => p.all ? "alle Kunden" : p.access.length === 0 ? "kein Zugang" : `${p.access.length} Kunde${p.access.length === 1 ? "" : "n"}`;
+  const accessSummary = (p: Person) => {
+    const n = valid(p).length;
+    return p.all ? "alle Kunden" : n === 0 ? "kein Zugang" : `${n} Kunde${n === 1 ? "" : "n"}`;
+  };
   const lock = isRunning || busy || checking;
 
   // The client checklist, shared by "Neue Person" and a person's page.
@@ -284,6 +302,9 @@ export default function AccessView({ isRunning, log, report }: Props) {
           {current.problem && <p className="form-hint error">Eintrag in der Team-Datei fehlerhaft: {current.problem}. Solange das so ist, ändert mandos auf keinem Server etwas.</p>}
 
           <span className="field-label">Zugang</span>
+          {!current.all && stale(current).length > 0 && (
+            <p className="form-hint">Noch eingetragen, bekommt aber keine Schlüssel: {staleText(current)}. Beim Speichern wird das aus der Liste entfernt – auf den Servern ändert sich dadurch nichts.</p>
+          )}
           {accessPicker}
           <div className="detail-actions">
             <button className="btn-primary" onClick={saveAccess} disabled={lock || !accessDirty}>Speichern und Schlüssel installieren</button>

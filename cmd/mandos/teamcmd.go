@@ -322,6 +322,10 @@ func teamEdit(path string, args []string) {
 	}
 	fmt.Printf("%s %q in the team file:\n", verb, name)
 	for _, c := range changes {
+		if c.Key == team.AccessDropped {
+			fmt.Printf("  no longer in the access list of: %s (mStudio — access comes from their mStudio profile)\n", c.From)
+			continue
+		}
 		fmt.Printf("  %s: %s → %s\n", c.Key, orNone(c.From), orNone(c.To))
 	}
 	if !*dry {
