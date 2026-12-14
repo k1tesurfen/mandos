@@ -71,7 +71,7 @@ that, and any key outside these.
 ### People (who may reach which agenturserver account)
 
 ```yaml
-people:                        # admins only: mandos team person … / GUI "Zugänge"
+people:                        # admins only: mandos team person … / GUI "Personen & Schlüssel"
   anna:                        # lowercase; ends up in the key's comment as mandos:anna
     keys:                      # public keys, pasted by an admin (never read from machines)
       - ssh-ed25519 AAAA… anna@macbook

@@ -1323,6 +1323,7 @@ mandos team keys apply.
   plan [--json]     read every agenturserver account's ~/.ssh/authorized_keys (with
                     YOUR key) and show what would change
   apply [--yes]     show the plan, ask, then write the accounts that differ
+                    (--yes --json: no output but a JSON result per account)
 
 mandos only ever removes lines it wrote itself (comment "mandos:<person>") and never
 your own keys; other keys are shown and left alone. Each write keeps
@@ -1336,10 +1337,14 @@ Reads every agenturserver account's authorized_keys and shows, per account: keys
 add (+), keys already there that get the mandos marker (~), keys to remove (−), your
 own keys that stay (!) and other keys mandos leaves alone (?). Writes nothing.
 `,
-	"team keys apply": `Usage: mandos team keys apply [--yes]
+	"team keys apply": `Usage: mandos team keys apply [--yes] [--json]
 
 Shows the plan, asks for confirmation (--yes: don't ask — needed without a terminal),
 then writes each account that differs. See mandos team keys --help for the safeguards.
+
+--json (with --yes): prints the plan as JSON instead, each account with its "outcome":
+written | failed (see "error") | unchanged | skipped (not reachable/checkable). Exits 0
+once the servers were looked at; failures are in the JSON.
 `,
 	"team set": `Usage: mandos team set <name> <key> <value>
 

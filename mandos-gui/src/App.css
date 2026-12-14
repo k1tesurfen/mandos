@@ -262,6 +262,10 @@ body {
   font-weight: 600;
 }
 
+/* "Neuer Zugang" + its scope underneath ("nur für dich"). */
+.nav-label { display: flex; flex-direction: column; line-height: 1.2; }
+.nav-sub { font-size: 10.5px; font-weight: 400; opacity: 0.65; }
+
 .nav-item:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -969,7 +973,7 @@ body {
   background: var(--color-off-white);
 }
 
-/* Zugänge (admin): key paste fields, the access checklist and plan markers */
+/* Personen & Schlüssel (admin): key paste fields, the access checklist and plan markers */
 .key-input { font-size: 12px; resize: vertical; word-break: break-all; }
 .access-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; margin: 6px 0 10px; }
 .change-add { color: oklch(0.5 0.13 150); font-weight: 600; }

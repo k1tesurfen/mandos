@@ -229,6 +229,9 @@ type account struct {
 	Clients []string `json:"clients"`
 	Status  string   `json:"status"` // ok | no-access | unreachable | host-key | error
 	Error   string   `json:"error,omitempty"`
+	// Only in `team keys apply --json`: written | failed (Error says why) | unchanged |
+	// skipped (Status ≠ ok — not checked, so not written).
+	Outcome string `json:"outcome,omitempty"`
 	access.Result
 	want     []access.Want
 	current  string
@@ -262,8 +265,16 @@ func teamKeys(path string, args []string) {
 		printKeysPlan(p)
 	case "apply":
 		rest, yes := popBool(rest, "--yes")
+		rest, asJSON := popBool(rest, "--json")
 		if len(rest) != 0 {
-			die("usage: mandos team keys apply [--yes]")
+			die("usage: mandos team keys apply [--yes] [--json]")
+		}
+		if asJSON {
+			if !yes {
+				die("--json needs --yes (there is no question to answer)")
+			}
+			applyKeysJSON(path)
+			return
 		}
 		applyKeys(path, yes)
 	default:
@@ -541,6 +552,32 @@ func applyKeys(path string, yes bool) {
 		die("%d server account(s) not changed — see above", failed)
 	}
 	fmt.Println("Done. Backups of the previous files: ~/.ssh/authorized_keys.mandos-backup on each server.")
+}
+
+// applyKeysJSON is `team keys apply --yes --json` (the GUI writes right after every
+// change to people/access): the plan, each account with its outcome. Exit 0 whenever
+// the servers were looked at — failed and skipped accounts are in the JSON; exit 1
+// only when nothing was attempted (people-list problems, no team file).
+func applyKeysJSON(path string) {
+	p := buildKeysPlan(path)
+	if len(p.Problems) > 0 {
+		die("the people list has problems — nothing was changed; fix them first (mandos team people): %s", strings.Join(p.Problems, "; "))
+	}
+	for _, a := range p.Accounts {
+		switch {
+		case a.Status != "ok":
+			a.Outcome = "skipped"
+		case !a.Changed():
+			a.Outcome = "unchanged"
+		default:
+			if err := writeAuthorizedKeys(a); err != nil {
+				a.Outcome, a.Error = "failed", err.Error()
+			} else {
+				a.Outcome = "written"
+			}
+		}
+	}
+	printJSON(p)
 }
 
 // writeAuthorizedKeys replaces the file (if unchanged since the plan read it), then

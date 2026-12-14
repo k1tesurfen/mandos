@@ -106,11 +106,11 @@ mandos team edit acme --mstudio a-x@ssh.lashorst.project.host   # several fields
 mandos team set|unset|rename|remove …    # every write re-checks the file didn't change
 ```
 
-**Zugänge (keys for colleagues, no passwords):** colleagues send you their public key
-(`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Zugänge* view (or
-`mandos team person add anna "<key>"`), choose their clients
-(`mandos team person access anna --all` / `… acme baker`) and press *Server abgleichen*
-(`mandos team keys plan`, then `mandos team keys apply`). mandos logs in with YOUR key,
+**Personen & Schlüssel (keys for colleagues, no passwords):** colleagues send you their
+public key (`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Personen & Schlüssel*
+view and tick their clients — saving puts the keys on the servers right away. On the
+CLI: `mandos team person add anna "<key>"`, `mandos team person access anna --all` /
+`… acme baker`, then `mandos team keys plan` and `mandos team keys apply`. mandos logs in with YOUR key,
 adds/removes only the keys it placed (comment `mandos:<name>`), never yours, keeps a
 backup on each server and restores it if your own login fails afterwards.
 

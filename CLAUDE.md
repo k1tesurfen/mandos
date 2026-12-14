@@ -63,8 +63,11 @@ a terminal — the GUI passes its decisions as `--link/--as/--drop`. mStudio tar
 `<mstudio_user>@<team's mstudio part>` (two `@`; `remote.IsMstudio`); their keys live in
 the user's mStudio profile, so `setup-key` refuses them. In the GUI a team client's access
 fields are read-only for colleagues (only the local name is editable, inline in its
-form); admins edit them on the client's page through `TeamEntryEditor` (= `team edit`,
-dry-run preview first). The GUI runs `client import --auto` on start/focus/after team
+form); admins edit them on the client's page through `TeamEntryEditor` (= one `team edit
+--json`, no preview/confirm step — the result card lists the changes). Admins add team
+clients from the sidebar's "Neuer Kunde" (`NewTeamClient` → `team add`, then import,
+open the page, optional `setup-key`, keys for `access: all` people); "Neuer Zugang ·
+nur für dich" is the LOCAL `client add` (never the team file). The GUI runs `client import --auto` on start/focus/after team
 edits, and the CLI runs the same before reading commands (`cmd/mandos/sync.go`:
 silent, stamp-skipped, 3 s Drive read limit, flock, never fails a command,
 `MANDOS_NO_SYNC=1` off): only Create/Update, every decision (clash, gone, mStudio
@@ -72,7 +75,7 @@ login) stays pending — never extend it to decide. `client set` on the CLI stay
 (contract) — the next import corrects it anyway. wpsite ≥ 0.2.0 keys its registry
 and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
 
-## People and keys (`mandos team person|people|keys`, GUI "Zugänge")
+## People and keys (`mandos team person|people|keys`, GUI "Personen & Schlüssel")
 
 Admins manage who may reach which agenturserver account: the team file's `people:`
 section (package `team`, `people.go`; import never reads it) holds each person's PUBLIC
@@ -83,7 +86,9 @@ the admin's own keys (`ownKeyBlobs`), keep every other line byte for byte, refus
 the file changed since it was read, keep `.mandos-backup`, re-login afterwards and
 restore on failure, judge success by the scripts' end marker (some hosts exit 255 with
 full output). mStudio targets are never touched. `keys_test.go` runs it all against a
-fake ssh that executes the scripts for real.
+fake ssh that executes the scripts for real. The GUI writes every people/access change
+straight onto the servers (`team keys apply --yes --json`, one outcome per account) —
+no separate check/confirm; "Stand prüfen" (`team keys plan --json`) is optional.
 
 ## Releases (`scripts/release.sh`, `scripts/install.sh`)
 

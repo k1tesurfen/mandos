@@ -6,7 +6,8 @@ import "./App.css";
 import SortSwitch, { SortMode } from "./SortSwitch";
 import ImportView from "./ImportView";
 import TeamView from "./TeamView";
-import AccessView from "./AccessView";
+import AccessView, { Plan, applyOutcome } from "./AccessView";
+import NewTeamClient from "./NewTeamClient";
 import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, TeamEntry, isMstudio } from "./types";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
@@ -45,7 +46,9 @@ const FIELDS: FieldDef[] = [
     hint: "Name des Projektordners in Google Drive (portabel – bevorzugt gegenüber dem festen Pfad)." },
 ];
 
-type View = "client" | "new" | "import" | "team" | "access" | "config";
+// "new" = a local access just for this Mac ("Neuer Zugang"); "team-new" = an admin's new
+// client for the whole team ("Neuer Kunde").
+type View = "client" | "new" | "team-new" | "import" | "team" | "access" | "config";
 
 interface CloudInfo {
   path: string;
@@ -339,13 +342,13 @@ function App() {
     }), { client: name, action: "ssh" });
   };
 
-  const installKey = async (name = selected) => {
-    if (!name) return;
-    const target = orig.ssh || sel?.ssh || "";
+  const installKey = async (name = selected, target = orig.ssh || sel?.ssh || ""): Promise<RunResult | null> => {
+    if (!name) return null;
     const r = await runStream(["client", "setup-key", name],
       { running: runningOutcome(`Schlüssel installieren · ${name}`, "Schlüssel wird installiert …", "Falls nötig, fragt gleich ein Dialog nach dem Server-Passwort.") });
-    if (!r) return;
-    finish(keyOutcome(name, target, r, { retry: () => installKey(name) }), { client: name, action: "key" });
+    if (!r) return null;
+    finish(keyOutcome(name, target, r, { retry: () => installKey(name, target) }), { client: name, action: "key" });
+    return r;
   };
 
   // ---- client detail actions ----------------------------------------------
@@ -483,6 +486,61 @@ function App() {
     setView("client");
   };
 
+  // ---- new team client (admins) ---------------------------------------------
+  // One click: write the team file, pull the client in right away, open its page,
+  // install the admin's own key there (if asked), then put the keys of everyone with
+  // "alle Kunden" on it — no detour through the import, the Team-Datei or the key page.
+
+  const addTeamClient = async (args: string[], teamName: string, withKey: boolean) => {
+    const r = await runStream(args);
+    if (!r || r.code !== 0) return;
+    const id = r.output.match(/\(id ([0-9a-f-]{8,})\)/)?.[1];
+    // The import that runs after every command may still be busy — mandos serialises
+    // imports, so this one simply waits for it (and then has nothing left to do).
+    let local: ClientSummary | undefined;
+    try {
+      await invoke("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
+      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
+      setClientList(cl);
+      local = cl.find((c) => (id ? c.id === id : c.name === teamName));
+    } catch (err: any) {
+      log(`\n[Fehler] ${err}\n`);
+    }
+    if (!local) {
+      setResult({ status: "warn", context: `Neuer Kunde · ${teamName}`, title: `„${teamName}“ steht in der Team-Datei`,
+        text: "Bei dir ist er noch nicht angekommen (z. B. weil es schon einen Kunden mit diesem Namen gibt). Schau unter „Vom Team importieren“.",
+        next: [{ label: "Vom Team importieren", icon: "cloud_download", onClick: () => setView("import") }] });
+      return;
+    }
+    setSelected(local.name);
+    setView("client");
+    if (withKey) {
+      const k = await installKey(local.name, local.ssh || "");
+      if (!k || k.code !== 0) return; // its card says what went wrong; the keys can wait
+    }
+    try {
+      const people = await invoke<{ all: boolean }[]>("run_json", { args: ["team", "people", "--json"] });
+      if (!people.some((p) => p.all)) return;
+    } catch {
+      return;
+    }
+    const context = `Neuer Kunde · ${teamName}`;
+    const push = async () => {
+      setIsRunning(true);
+      setResult(runningOutcome(context, "Schlüssel des Teams werden eingetragen …", "Alle mit Zugang zu allen Kunden bekommen ihren Schlüssel auf diesem Server."));
+      try {
+        const p = await invoke<Plan>("run_json", { args: ["team", "keys", "apply", "--yes", "--json"] });
+        setResult(applyOutcome(context, `„${teamName}“ ist angelegt`, p, push));
+      } catch (err: any) {
+        log(`${err}\n`);
+        setResult(syncErrorOutcome(context, `„${teamName}“ ist angelegt, die Schlüssel des Teams aber noch nicht eingetragen`, err));
+      } finally {
+        setIsRunning(false);
+      }
+    };
+    await push();
+  };
+
   // ---- config --------------------------------------------------------------
 
   const saveConfig = async () => {
@@ -502,6 +560,7 @@ function App() {
     setView("client");
   };
   const goNew = () => { if (!isRunning) { setView("new"); } };
+  const goTeamNew = () => { if (!isRunning) { setView("team-new"); } };
   const goConfig = () => { if (!isRunning) { setView("config"); } };
   const goImport = () => { if (!isRunning) { setView("import"); } };
   const goTeam = () => { if (!isRunning) { setView("team"); } };
@@ -510,14 +569,15 @@ function App() {
   // ---- header text ---------------------------------------------------------
 
   const headerTitle = {
-    client: `Kunde: ${selected}`, new: "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Zugänge", config: "Konfiguration",
+    client: `Kunde: ${selected}`, new: "Neuer Zugang", "team-new": "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Personen & Schlüssel", config: "Konfiguration",
   }[view];
   const headerSubtitle = {
     client: "SSH-Zugang und Cloud-Zuordnung dieses Kunden verwalten",
-    new: "Einen eigenen Kunden anlegen und den SSH-Schlüssel installieren",
+    new: "Ein SSH-Zugang nur für dich – kommt nicht in die Team-Datei, niemand sonst sieht ihn",
+    "team-new": "Einen Kunden fürs ganze Team anlegen – alle bekommen ihn automatisch",
     import: "Die Kunden des Teams in deine lokale Liste übernehmen – jederzeit wiederholbar",
     team: "Die geteilte Liste, aus der alle importieren (nur für Admins)",
-    access: "Wer mit welchem Schlüssel auf welche Server darf (nur für Admins)",
+    access: "Wer mit welchem Schlüssel auf welche Server darf – Änderungen gelten sofort (nur für Admins)",
     config: "Diesen Rechner mit Team-Datei, Google Drive und mStudio verbinden",
   }[view];
 
@@ -641,10 +701,20 @@ function App() {
                   <span>Vom Team importieren</span>
                 </button>
               </li>
+              {config?.admin && (
+                <li>
+                  <button className={`nav-item ${view === "team-new" ? "active" : ""}`} onClick={goTeamNew} disabled={isRunning}
+                    title="Einen Kunden fürs ganze Team anlegen">
+                    <span className="client-icon"><Icon name="person_add" /></span>
+                    <span>Neuer Kunde</span>
+                  </button>
+                </li>
+              )}
               <li>
-                <button className={`nav-item ${view === "new" ? "active" : ""}`} onClick={goNew} disabled={isRunning}>
-                  <span className="client-icon"><Icon name="person_add" /></span>
-                  <span>Neuer Kunde</span>
+                <button className={`nav-item ${view === "new" ? "active" : ""}`} onClick={goNew} disabled={isRunning}
+                  title="Ein SSH-Zugang nur für dich – nicht in der Team-Datei">
+                  <span className="client-icon"><Icon name="terminal" /></span>
+                  <span className="nav-label">Neuer Zugang<span className="nav-sub">nur für dich</span></span>
                 </button>
               </li>
               {config?.admin && (
@@ -659,7 +729,7 @@ function App() {
                 <li>
                   <button className={`nav-item ${view === "access" ? "active" : ""}`} onClick={goAccess} disabled={isRunning}>
                     <span className="client-icon"><Icon name="key" /></span>
-                    <span>Zugänge</span>
+                    <span>Personen &amp; Schlüssel</span>
                   </button>
                 </li>
               )}
@@ -874,7 +944,14 @@ function App() {
           {view === "new" && (
             <div className="detail">
               <div className="detail-card">
-                <div className="detail-card-title">Kundendaten</div>
+                <div className="sub-head"><h4>Nur für dich</h4><span className="origin-badge local">nur lokal</span></div>
+                <p className="form-hint">
+                  Ein SSH-Zugang, den nur du auf diesem Mac brauchst – z. B. ein eigener Testserver. Er kommt nicht in die Team-Datei,
+                  Kolleg:innen sehen ihn nicht, und es werden keine Schlüssel für andere eingetragen.{" "}
+                  {config?.admin
+                    ? <>Ein Kunde fürs ganze Team? <button className="link-btn" onClick={goTeamNew} disabled={isRunning}>Neuer Kunde</button></>
+                    : "Kunden des Teams legt ein Admin an – sie kommen dann automatisch zu dir."}
+                </p>
                 <label className="field-row">
                   <span className="field-label">Name<em className="req">*</em></span>
                   <input
@@ -895,7 +972,7 @@ function App() {
                     <span className="field-hint error">„{addName}“ ist bereits vergeben.</span>
                   )}
                   {!(addName.length > 0 && !addNameValid) && !(addNameValid && addNameTaken) && (
-                    <span className="field-hint">Kurzer, eindeutiger Bezeichner – wird zum Registry-Schlüssel.</span>
+                    <span className="field-hint">Kurzer, eindeutiger Name – so heißt der Zugang in deiner Liste und in <code>mandos ssh &lt;name&gt;</code>.</span>
                   )}
                 </label>
                 <label className="checkbox-row">
@@ -911,7 +988,7 @@ function App() {
                 </label>
                 <div className="detail-actions">
                   <button className="btn-primary" onClick={submitAdd} disabled={!addReady || isRunning}>
-                    Kunde anlegen
+                    Zugang anlegen
                   </button>
                 </div>
               </div>
@@ -922,12 +999,16 @@ function App() {
             <ImportView runStream={runStream} isRunning={isRunning} config={config} takenNames={clients} goConfig={goConfig} />
           )}
 
+          {view === "team-new" && config?.admin && (
+            <NewTeamClient isRunning={isRunning} onAdd={addTeamClient} goLocal={goNew} />
+          )}
+
           {view === "team" && config?.admin && (
-            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} report={setResult} onChanged={refreshClients} />
+            <TeamView runStream={runStream} isRunning={isRunning} clients={clientList} log={log} report={setResult} onChanged={refreshClients} onNew={goTeamNew} />
           )}
 
           {view === "access" && config?.admin && (
-            <AccessView runStream={runStream} isRunning={isRunning} log={log} report={setResult} />
+            <AccessView isRunning={isRunning} log={log} report={setResult} />
           )}
 
           {/* ---- Config ---- */}

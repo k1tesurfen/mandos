@@ -142,13 +142,14 @@ interface Spec { context: string; running: string; ok: string; err: string }
 export function describe(args: string[]): Spec {
   const [a, b, c] = args;
   const j = args.join(" ");
-  if (a === "client" && b === "add") return { context: `Neuer Kunde · ${c}`, running: `„${c}“ wird angelegt …`, ok: `Kunde „${c}“ ist angelegt`, err: `„${c}“ konnte nicht angelegt werden` };
+  if (a === "client" && b === "add") return { context: `Neuer Zugang · ${c}`, running: `„${c}“ wird angelegt …`, ok: `Zugang „${c}“ ist angelegt (nur bei dir)`, err: `„${c}“ konnte nicht angelegt werden` };
   if (a === "client" && b === "remove") return { context: `Kunde entfernen · ${c}`, running: `„${c}“ wird entfernt …`, ok: `Kunde „${c}“ ist entfernt`, err: `„${c}“ konnte nicht entfernt werden` };
   if (a === "client" && b === "setup-key" && c === "--all") return { context: "Schlüssel für alle Server", running: "Schlüssel werden installiert …", ok: "Dein Schlüssel ist auf allen Servern", err: "Nicht alle Server nehmen deinen Schlüssel an" };
   if (a === "client" && b === "import") return { context: "Vom Team importieren", running: "Import läuft …", ok: "Der Import ist abgeschlossen", err: "Der Import ist fehlgeschlagen" };
   if (a === "config" && b === "init") return { context: "Konfiguration", running: "Konfiguration wird gespeichert …", ok: "Die Konfiguration ist gespeichert", err: "Die Konfiguration wurde nicht gespeichert" };
-  if (a === "team" && b === "keys") return { context: "Zugänge", running: "Zugänge werden auf die Server geschrieben …", ok: "Die Zugänge sind auf den Servern aktuell", err: "Die Zugänge konnten nicht überall geschrieben werden" };
-  if (a === "team" && b === "add") return { context: "Team-Datei", running: "Kunde wird veröffentlicht …", ok: `„${args[args.length - 1]}“ steht jetzt in der Team-Datei`, err: "Der Kunde wurde nicht veröffentlicht" };
+  if (a === "team" && b === "keys") return { context: "Personen & Schlüssel", running: "Zugänge werden auf die Server geschrieben …", ok: "Die Zugänge sind auf den Servern aktuell", err: "Die Zugänge konnten nicht überall geschrieben werden" };
+  if (a === "team" && b === "add" && c === "--from-local") return { context: "Team-Datei", running: "Kunde wird veröffentlicht …", ok: `„${args[3]}“ steht jetzt in der Team-Datei`, err: "Der Kunde wurde nicht veröffentlicht" };
+  if (a === "team" && b === "add") return { context: `Neuer Kunde · ${c}`, running: `„${c}“ wird in die Team-Datei geschrieben …`, ok: `„${c}“ steht jetzt in der Team-Datei`, err: `„${c}“ wurde nicht angelegt` };
   if (a === "team" && b === "rename") return { context: `Team-Datei · ${c}`, running: "Wird umbenannt …", ok: `„${c}“ heißt jetzt „${args[3]}“`, err: `„${c}“ wurde nicht umbenannt` };
   if (a === "team" && b === "remove") return { context: `Team-Datei · ${c}`, running: "Wird aus der Team-Datei entfernt …", ok: `„${c}“ ist aus der Team-Datei entfernt`, err: `„${c}“ wurde nicht entfernt` };
   if (a === "team" && b === "assign-ids") return { context: "Team-Datei", running: "IDs werden vergeben …", ok: "Alle Kunden haben jetzt eine ID", err: "Die IDs wurden nicht vergeben" };

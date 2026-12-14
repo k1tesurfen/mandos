@@ -192,9 +192,35 @@ func TestTeamKeysEndToEnd(t *testing.T) {
 	}
 
 	// Revoke: bob loses acme; only his marked line goes — admin + old key stay.
+	// (through --json, as the GUI does it: one outcome per account)
 	w.m(t, "team", "person", "access", "bob", "--none")
-	if r := w.m(t, "team", "keys", "apply", "--yes"); r.code != 0 {
+	if r := w.m(t, "team", "keys", "apply", "--json"); r.code == 0 || !strings.Contains(r.stderr, "--yes") {
+		t.Errorf("apply --json without --yes: %d %q", r.code, r.stderr)
+	}
+	r = w.m(t, "team", "keys", "apply", "--yes", "--json")
+	if r.code != 0 {
 		t.Fatalf("apply revoke: %s %s", r.stdout, r.stderr)
+	}
+	var applied struct {
+		Accounts []struct {
+			Target, Outcome string
+			Remove          []struct{ Person string }
+		}
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &applied); err != nil {
+		t.Fatalf("apply json: %v\n%s", err, r.stdout)
+	}
+	for _, a := range applied.Accounts {
+		want := "unchanged"
+		if a.Target == "u@acme.example" {
+			want = "written"
+			if len(a.Remove) != 1 || a.Remove[0].Person != "bob" {
+				t.Errorf("acme remove = %+v", a.Remove)
+			}
+		}
+		if a.Outcome != want {
+			t.Errorf("%s outcome = %q, want %q", a.Target, a.Outcome, want)
+		}
 	}
 	if got := w.keysOn(t, "u@acme.example"); got != adminPub+"\n"+oldPub+"\n"+marked(annaPub, "anna")+"\n" {
 		t.Errorf("acme after revoke:\n%s", got)
@@ -236,6 +262,9 @@ func TestTeamKeysEndToEnd(t *testing.T) {
 	os.WriteFile(filepath.Join(w.servers, "b@baker.example", "offline"), nil, 0o644)
 	if r := w.m(t, "team", "keys", "plan"); r.code != 0 || !strings.Contains(r.stdout, "unreachable") {
 		t.Errorf("offline server: %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if r := w.m(t, "team", "keys", "apply", "--yes", "--json"); r.code != 0 || !strings.Contains(r.stdout, `"outcome": "skipped"`) {
+		t.Errorf("offline server, apply --json: %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 
 	// people --json
