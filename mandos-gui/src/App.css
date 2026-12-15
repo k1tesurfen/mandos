@@ -1367,3 +1367,20 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--color-main); outlin
 .choice-t { font-weight: 600; font-size: 13.5px; }
 .choice-m { font-size: 12px; color: var(--text-on-light-muted); margin-top: 2px; }
 .choice .field-input { margin-top: 6px; }
+
+/* Your key for client servers (KeyPicker, key line, hero chip) */
+.key-picker { margin-top: 8px; }
+.keychoice { grid-template-columns: 20px 34px minmax(0, 1fr) auto; align-items: center; }
+.keychoice input[type="radio"] { margin-top: 0; }
+.keychoice .choice-m { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.keychoice .fp { font-family: var(--font-mono); font-size: 11px; }
+.key-ic { width: 34px; height: 34px; border-radius: 10px; background: var(--color-bg-page); display: grid; place-items: center; color: var(--color-main); flex-shrink: 0; }
+.keypills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pill-known { background: var(--color-main); color: var(--color-white); }
+.pill-off { background: transparent; outline: 1px solid rgba(0, 0, 0, 0.15); outline-offset: -1px; color: var(--text-on-light-muted); }
+.key-line { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--color-white); font-size: 13px; }
+.key-line .grow { flex: 1; min-width: 0; }
+.key-line b { font-weight: 600; }
+.key-chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--text-on-dark-muted); }
+.key-chip svg { opacity: 0.8; }
+.other-keys { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }

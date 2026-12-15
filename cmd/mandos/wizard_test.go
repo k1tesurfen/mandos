@@ -125,7 +125,7 @@ func TestWizardAddFullFlow(t *testing.T) {
 	w.openPort = "2222"
 	in := strings.Join([]string{
 		"  ssh -p 2222 web1@srv.example.com\r", // pasted with a stray CR + spaces
-		"a",                                    // key: automatic
+		"2",                                    // key: nargothrond (asked once, remembered)
 		"",                                     // WordPress? [Y/n] → yes
 		"1",                                    // pick /html/site-a (two real sites → no default)
 		"",                                     // domain [site-a.de]
@@ -146,6 +146,12 @@ func TestWizardAddFullFlow(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, got, v)
 		}
 	}
+	if r := w.wiz(t, "", "key", "show"); !strings.HasSuffix(strings.TrimSpace(r.stdout), "/.ssh/nargothrond") {
+		t.Errorf("the chosen key wasn't remembered: %q", r.stdout)
+	}
+	if log, _ := os.ReadFile(filepath.Join(w.state, "log")); !strings.Contains(string(log), "-i "+filepath.Join(w.home, ".ssh", "nargothrond")) {
+		t.Errorf("the chosen key wasn't the one installed:\n%s", log)
+	}
 	for _, s := range []string{"→ user web1, host srv.example.com, port 2222", "(copy?)", "nargothrond",
 		"✓ key login works", "Connection test: key login"} {
 		if !strings.Contains(r.stderr, s) {
@@ -165,7 +171,7 @@ func TestWizardAddAsksPortOnlyWhen22Fails(t *testing.T) {
 	in := strings.Join([]string{
 		"web1", "srv.example.com", // user, then host — the two-question path
 		"2200", // port (22 was refused)
-		"a",
+		"1",    // key: id_ed25519
 		"n", // not a WordPress site
 		"-", // no domain
 		"",  // folder: skip
@@ -192,7 +198,7 @@ func TestWizardAddAsksPortOnlyWhen22Fails(t *testing.T) {
 // Declining the summary writes NOTHING (the key stays on the server — said out loud).
 func TestWizardAddDeclineWritesNothing(t *testing.T) {
 	w := newWizWorld(t)
-	in := "web1@srv.example.com\na\nn\n-\n\nn\n"
+	in := "web1@srv.example.com\n1\nn\n-\n\nn\n"
 	r := w.wiz(t, in, "client", "add", "nope")
 	if r.code == 0 {
 		t.Fatal("declined summary must not exit 0")
@@ -211,7 +217,7 @@ func TestWizardReasksInvalidAnswers(t *testing.T) {
 	in := strings.Join([]string{
 		"web1@srv.example.com",
 		"7",     // no key 7
-		"a",     //
+		"1",     // id_ed25519
 		"maybe", // not y/n
 		"y",     //
 		"9",     // no install 9
@@ -224,7 +230,7 @@ func TestWizardReasksInvalidAnswers(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)
 	}
-	for _, s := range []string{"answer a, or a number", "please answer y or n", "answer a number from the list", "doesn't look like a domain"} {
+	for _, s := range []string{"answer with a number from the list", "please answer y or n", "answer a number from the list", "doesn't look like a domain"} {
 		if !strings.Contains(r.stderr, s) {
 			t.Errorf("missing re-ask %q", s)
 		}
@@ -240,7 +246,7 @@ func TestWizardReasksInvalidAnswers(t *testing.T) {
 // No name on the command line → the wizard asks for it; taken/invalid names re-ask.
 func TestWizardAsksForTheName(t *testing.T) {
 	w := newWizWorld(t)
-	in := "acme\nBad_Name\nfresh\nweb1@srv.example.com\na\nn\n-\n\ny\n"
+	in := "acme\nBad_Name\nfresh\nweb1@srv.example.com\n1\nn\n-\n\ny\n"
 	r := w.wiz(t, in, "client", "add")
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s", r.code, r.stderr)

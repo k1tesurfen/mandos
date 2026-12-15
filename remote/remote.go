@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mandos/access"
 )
 
 // controlDir holds the ControlMaster sockets. Kept under /tmp (not $TMPDIR) because
@@ -116,6 +118,7 @@ func Exec(target, port string, o ExecOpts, args ...string) (code int, stderrTail
 		return 0, "", err
 	}
 	a := append(muxArgs(), "-o", "ConnectTimeout=15")
+	a = append(a, identityOpts("")...)
 	if o.Batch {
 		a = append(a, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
 	}
@@ -217,7 +220,8 @@ func Output(target, port string, args ...string) ([]byte, error) {
 	if err := SetupMux(); err != nil {
 		return nil, err
 	}
-	a := append(muxArgs(), portOpts(port)...)
+	a := append(muxArgs(), identityOpts("")...)
+	a = append(a, portOpts(port)...)
 	a = append(a, target)
 	a = append(a, args...)
 	cmd := exec.Command("ssh", a...)
@@ -225,8 +229,22 @@ func Output(target, port string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// DefaultIdentity is the user's mandos key (config `identity`, set by main at start):
+// when set, EVERY connection — ssh/wp/scripts, probes, key installs — authenticates
+// with this one key only, and it is the key that gets installed. An explicit identity
+// passed to a function still wins. "" = not chosen: ssh's usual default keys / agent.
+var DefaultIdentity string
+
+// effectiveIdentity is identity, or the user's mandos key when none was given.
+func effectiveIdentity(identity string) string {
+	if identity == "" {
+		return DefaultIdentity
+	}
+	return identity
+}
+
 // identityOpts returns the ssh/ssh-copy-id options that pin authentication to one
-// explicit key, or nothing when no identity was given.
+// key — the given one, else the user's mandos key — or nothing when there is neither.
 //
 // IdentitiesOnly=yes matters as much as -i: without it ssh still offers every key in
 // the agent alongside the requested one, and a server with a low MaxAuthTries (3 is
@@ -234,6 +252,7 @@ func Output(target, port string, args ...string) ([]byte, error) {
 // prompt that ssh-copy-id needs. With no identity we must stay silent — ssh-copy-id
 // takes the keys it installs from `ssh-add -L`, so pinning would leave it nothing.
 func identityOpts(identity string) []string {
+	identity = effectiveIdentity(identity)
 	if identity == "" {
 		return nil
 	}
@@ -269,6 +288,7 @@ func InstallKey(target, port, identity string) (already bool, err error) {
 // InstallKeyOut is InstallKey with the tools' chatter (ssh-copy-id, ssh-keygen) sent to
 // out instead of stdout — for commands whose stdout is a JSON answer.
 func InstallKeyOut(target, port, identity string, out io.Writer) (already bool, err error) {
+	identity = effectiveIdentity(identity) // the user's mandos key, when chosen
 	// With no explicit identity, make sure the user actually has a default key to
 	// install (a fresh Mac has none) — generate one before probing.
 	if identity == "" {
@@ -533,10 +553,12 @@ var authMarkers = []string{
 
 // Key is one of the user's SSH keys: a private key with its .pub next to it.
 type Key struct {
-	Private string // path of the private key (what -i takes)
-	Name    string // file name, e.g. "id_ed25519"
-	Type    string // e.g. "ssh-ed25519"
-	Comment string // the key's comment, usually user@host
+	Private     string // path of the private key (what -i takes)
+	Name        string // file name, e.g. "id_ed25519"
+	Type        string // e.g. "ssh-ed25519"
+	Comment     string // the key's comment, usually user@host
+	Blob        string // the base64 part of the public key (its identity)
+	Fingerprint string // SHA256:… as ssh-keygen -l shows it ("" if the .pub is damaged)
 }
 
 // ListKeys returns the keys in ~/.ssh that have BOTH halves (a lone .pub can't be used
@@ -560,8 +582,14 @@ func ListKeys() ([]Key, error) {
 			if len(f) > 0 {
 				k.Type = f[0]
 			}
+			if len(f) > 1 {
+				k.Blob = f[1]
+			}
 			if len(f) > 2 {
 				k.Comment = strings.Join(f[2:], " ")
+			}
+			if pk, err := access.ParseKey(string(b)); err == nil {
+				k.Fingerprint = pk.Fingerprint()
 			}
 		}
 		keys = append(keys, k)
@@ -578,6 +606,42 @@ func ListKeys() ([]Key, error) {
 		return keys[i].Name < keys[j].Name
 	})
 	return keys, nil
+}
+
+// ResolveKey turns what a user types for "my key" — a file name in ~/.ssh
+// ("agentur_ed25519"), "~/.ssh/x", an absolute path, or the .pub of any of those — into
+// the private key's path, and checks that BOTH halves exist (a lone .pub can't log in,
+// a lone private key can't be installed).
+func ResolveKey(spec string) (string, error) {
+	spec = strings.TrimSuffix(strings.TrimSpace(spec), ".pub")
+	if spec == "" {
+		return "", fmt.Errorf("no key given")
+	}
+	p := spec
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(p, "~"), "/"))
+	case !strings.Contains(p, "/"):
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, ".ssh", p)
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if _, err := os.Stat(p); err != nil {
+		return "", fmt.Errorf("no private key at %s", p)
+	}
+	if _, err := os.Stat(p + ".pub"); err != nil {
+		return "", fmt.Errorf("%s has no public half (%s.pub) — mandos needs both to install it", p, p)
+	}
+	return p, nil
 }
 
 // WPInstall is one WordPress install found on a server.
@@ -651,6 +715,7 @@ func Script(target, port, script string) ([]byte, error) {
 		return nil, err
 	}
 	a := append(muxArgs(), "-o", "BatchMode=yes")
+	a = append(a, identityOpts("")...)
 	a = append(a, portOpts(port)...)
 	a = append(a, target, "sh -s")
 	cmd := exec.Command("ssh", a...)

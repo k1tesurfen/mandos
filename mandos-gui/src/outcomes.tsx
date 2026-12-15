@@ -72,12 +72,17 @@ export function keyOutcome(name: string, target: string, r: RunResult, act: { re
   const out = r.output;
   const retry: NextStep = { label: "Erneut versuchen", icon: "refresh", onClick: act.retry };
   if (r.code === 0) {
+    const key = out.match(/(?:installed|already worked): ([^\s)]+)/)?.[1];
     if (/already worked/.test(out)) {
-      return { status: "ok", context, title: "Dein Schlüssel war schon installiert",
+      return { status: "ok", context, title: key ? `${key} war schon installiert` : "Dein Schlüssel war schon installiert",
         text: "Nichts zu tun: Die Anmeldung mit deinem Schlüssel klappt bereits." };
     }
-    return { status: "ok", context, title: "Dein Schlüssel ist installiert",
-      text: <>Ab jetzt meldest du dich bei <Code>{target}</Code> ohne Passwort an.</> };
+    return { status: "ok", context, title: key ? `${key} ist installiert` : "Dein Schlüssel ist installiert",
+      text: <>Ab jetzt meldest du dich bei <Code>{target}</Code> ohne Passwort an{key ? <> – nur mit diesem Schlüssel</> : null}.</> };
+  }
+  if (/is gone — choose another/.test(out)) {
+    return { status: "err", context, title: "Dein Schlüssel ist nicht mehr da",
+      text: "Die Schlüsseldatei, die du für Kundenserver gewählt hast, fehlt in ~/.ssh. Wähl unter „Konfiguration“ einen anderen." };
   }
   if (/gave up waiting for the password/.test(out)) {
     return { status: "err", context, title: "Kein Passwort eingegeben",
@@ -145,6 +150,7 @@ export function describe(args: string[]): Spec {
   if (a === "client" && b === "add") return { context: `Neuer Zugang · ${c}`, running: `„${c}“ wird angelegt …`, ok: `Zugang „${c}“ ist angelegt (nur bei dir)`, err: `„${c}“ konnte nicht angelegt werden` };
   if (a === "client" && b === "remove") return { context: `Kunde entfernen · ${c}`, running: `„${c}“ wird entfernt …`, ok: `Kunde „${c}“ ist entfernt`, err: `„${c}“ konnte nicht entfernt werden` };
   if (a === "client" && b === "setup-key" && c === "--all") return { context: "Schlüssel für alle Server", running: "Schlüssel werden installiert …", ok: "Dein Schlüssel ist auf allen Servern", err: "Nicht alle Server nehmen deinen Schlüssel an" };
+  if (a === "client" && b === "remove-key") return { context: `Schlüssel · ${c}`, running: `${args[3]} wird vom Server entfernt …`, ok: `${args[3]} ist vom Server entfernt`, err: `${args[3]} wurde nicht entfernt` };
   if (a === "client" && b === "import") return { context: "Vom Team importieren", running: "Import läuft …", ok: "Der Import ist abgeschlossen", err: "Der Import ist fehlgeschlagen" };
   if (a === "config" && b === "init") return { context: "Konfiguration", running: "Konfiguration wird gespeichert …", ok: "Die Konfiguration ist gespeichert", err: "Die Konfiguration wurde nicht gespeichert" };
   if (a === "team" && b === "keys") return { context: "Personen & Schlüssel", running: "Zugänge werden auf die Server geschrieben …", ok: "Die Zugänge sind auf den Servern aktuell", err: "Die Zugänge konnten nicht überall geschrieben werden" };

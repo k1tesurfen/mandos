@@ -100,6 +100,27 @@ fake ssh that executes the scripts for real. The GUI writes every people/access 
 straight onto the servers (`team keys apply --yes --json`, one outcome per account) —
 no separate check/confirm; "Stand prüfen" (`team keys plan --json`) is optional.
 
+## Your key for client servers (`mandos key …`, config `identity`)
+
+People have several SSH keys; exactly one belongs on client servers. `identity` in the
+local settings (`config.Identity()`, `MANDOS_IDENTITY`) → `remote.DefaultIdentity`, set
+once at start (`initIdentity`): when set, EVERY connection (`Exec`/`Output`/`Script`,
+`Probe`, `InstallKeyOut`, ssh-copy-id) adds `-i <key> -o IdentitiesOnly=yes`; an explicit
+identity still wins. Unset = the old behaviour (ssh's defaults/agent) — never pin a key
+the user didn't choose (agent-only keys, 1Password). `chooseKeyOnce` asks ONCE on a
+terminal when there are several keys and none is chosen (wizard key step, `setup-key`,
+`client add` with a key install); without a terminal it only hints on stderr. A chosen
+key whose file is gone stops installs (`requireIdentityFile`). `client keys` probes your
+key and each OTHER key on its own (real logins — the GUI does it once per client and
+session, fail2ban counts refused keys); `client remove-key` removes one of your other
+keys only after your key logs in, never a team-placed `mandos:<person>` line
+(`access.RemoveOwn`), via the same write path as `team keys apply` (checksum, backup,
+re-login, restore). GUI: config card (`KeyPicker`), the one-time card before an install,
+the key line in Neuer Kunde / Neuer Zugang, "Dein Schlüssel" on the client page and the
+"Noch … Schlüssel von dir auf dem Server" card. `keycmd_test.go` runs it against a fake
+ssh that checks the offered key against each server's authorized_keys. wpsite has its
+own SSH layer and is NOT pinned (it could read `mandos config get identity`).
+
 ## Releases (`scripts/release.sh`, `scripts/install.sh`)
 
 Built locally on Apple Silicon, ad-hoc signed (no Apple Developer ID), uploaded with `gh`.
@@ -126,7 +147,7 @@ there, so keep the snippet minimal (existence + rules) and identical in both pla
 <name>`, run a guided flow: name → SSH user + host (`parseSSHSpec` splits pasted
 `user@host`, `host:port`, `ssh://…`, whole `ssh -p … -l …` commands) → `remote.Probe`
 (asks for a port ONLY on `ProbeUnreachable`; a port is stored only when ≠ 22) → key
-(`a` = automatic, `1`-`9` from `remote.ListKeys`) → key install (BEFORE the summary on
+(`chooseKeyOnce`: your key for client servers, asked once) → key install (BEFORE the summary on
 purpose: the WordPress search needs key login) → "WordPress site?" → `remote.FindWordPress`
 (all installs, copies marked, real sites first; no default when several are real) →
 domain (pre-filled from the chosen URL) → Drive folder picker (`filterFolders`,

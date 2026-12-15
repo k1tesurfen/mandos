@@ -15,6 +15,7 @@ team_config:  /path/on/Drive/01_Global/mandos/mandos.team.yml   # import source
 cloud_base:   /path/on/Drive/LIVE_WEB                           # Drive projects root
 mstudio_user: vorname@agentur.de                                # your mStudio login
 admin: true                                                     # may change the team file
+identity:     ~/.ssh/agentur_ed25519                            # your ONE key for client servers
 ```
 
 - **`team_config`** — the team file on your mounted Drive. Read by `mandos client
@@ -24,6 +25,12 @@ admin: true                                                     # may change the
 - **`cloud_base`** — the parent of every client's project folder.
 - **`mstudio_user`** — your mittwald mStudio login: the per-user prefix of every mStudio
   SSH target. Without it, import skips mStudio sites.
+- **`identity`** — your key for client servers (a private key path; its `.pub` must sit
+  next to it). When set, mandos installs only this key and logs in only with it
+  (`-i … -o IdentitiesOnly=yes` on every connection); unset = ssh's default keys / agent.
+  `mandos key use <name>` writes it (the CLI and GUI ask once when you have several keys
+  and none is chosen); `mandos key show` / `config get identity` print it;
+  `MANDOS_IDENTITY` overrides it.
 - **`admin`** — unlocks `mandos team …` (and the GUI's team view). A guard against
   accidents; the Drive's permissions are the real access control.
 

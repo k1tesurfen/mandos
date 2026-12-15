@@ -140,6 +140,7 @@ configured yet" signal. Keep it. Do not make it error when unset.
 | `config get cloud-base` | resolved `cloud_base`; may be empty | `0` | (parity with `cloud base`) |
 | `config get local` | local config path | `0` | (inspection) |
 | `config get clients` / `mstudio-user` / `admin` | registry path / mStudio login / `yes` or empty | `0` (empty when unset) | mandos GUI (0.4.0, additive) |
+| `config get identity` | your key for client servers (private key path); may be empty | `0` (empty when unset) | (0.5.x, additive — e.g. a tool that wants the same key) |
 | `config init --team-config <p> [--cloud-base <p>]` | human confirmation | `0` ok | `wpsite setup` + wpsite.app first-run screen |
 
 `config get team-config` and `cloud base` are how **wpsite.app's first-run setup screen**
@@ -185,6 +186,12 @@ flags you pass" merge behavior. (0.4.0 adds `--mstudio-user` and `--admin yes|no
   Since 0.3.0 it leaves the shared connection open (ControlPersist, per-user socket dir)
   instead of closing it on exit, and runs with `BatchMode=yes` when stdin isn't a
   terminal.
+- **Your key for client servers** (0.5.x, additive): `key list|show|use|unset`,
+  `client keys <name>`, `client remove-key <name> <key>`. With a key chosen (config
+  `identity`), every mandos connection uses only it and `client setup-key` / `client
+  add` install it when no `--identity` is given (an explicit `--identity` still wins, so
+  the pinned `setup-key <name> --identity <key>` behaves as before). Without a choice and
+  without a terminal nothing changes except a stderr hint.
 - **`server scan` and `cloud folders`** (0.5.x) serve the GUI's *Neuer Kunde*; their
   `--json` shape and wording are free to change.
 - **The agent-facing commands added in 0.3.0** — `wp`, `client find`, `mux status|close`,

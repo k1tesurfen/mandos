@@ -115,3 +115,34 @@ export function parseLogin(s: string): { target: string; port: string } | null {
   if (port && !(+port >= 1 && +port <= 65535)) return null;
   return { target: `${user}@${dest}`, port: port === "22" ? "" : port };
 }
+
+// `mandos key list --json`: the user's SSH keys and which one is theirs for client
+// servers (the only one mandos installs and logs in with).
+export interface KeyInfo {
+  name: string;
+  path: string;
+  type: string;
+  comment?: string;
+  fingerprint?: string;
+  chosen: boolean;
+  team?: string; // a person in the team file holds this public key
+}
+export interface KeyList {
+  chosen: string;      // private key path, "" = none chosen
+  chosen_name: string;
+  missing: boolean;    // chosen, but the file is gone
+  keys: KeyInfo[];
+}
+// A choice is needed before a key is installed: several keys, none (valid) chosen.
+export const needsKeyChoice = (k: KeyList | null) => !!k && (k.missing || (!k.chosen && k.keys.length > 1));
+
+// `mandos client keys <name> --json`
+export interface KeyCheck {
+  client: string;
+  target: string;
+  mstudio: boolean;
+  chosen: string;
+  status: "ok" | "missing" | "unreachable" | "host-key" | "none" | "gone";
+  detail?: string;
+  others: { name: string; fingerprint?: string; team?: string }[];
+}

@@ -29,6 +29,7 @@ const version = "0.5.0"
 
 func main() {
 	args := os.Args[1:]
+	initIdentity() // your key for client servers: the only one mandos logs in with
 	if len(args) == 0 {
 		usage()
 		os.Exit(1)
@@ -60,6 +61,8 @@ func main() {
 		cmdServer(args[1:])
 	case "config":
 		cmdConfig(args[1:])
+	case "key":
+		cmdKey(args[1:])
 	case "askpass":
 		cmdAskpass(args[1:])
 	case "version", "-v", "--version":
@@ -76,7 +79,7 @@ func main() {
 
 func cmdClient(args []string) {
 	if len(args) == 0 {
-		die("usage: mandos client <list|find|get|set|unset|add|edit|rename|remove|setup-key|has|name|import> … (try: mandos client --help)")
+		die("usage: mandos client <list|find|get|set|unset|add|edit|rename|remove|setup-key|keys|remove-key|has|name|import> … (try: mandos client --help)")
 	}
 	helpIfFirst(args, "client")
 	if len(args) > 1 && args[0] != "rm" {
@@ -85,7 +88,7 @@ func cmdClient(args []string) {
 		helpIfFirst(args[1:], "client remove")
 	}
 	switch args[0] {
-	case "list", "find", "get", "has", "name", "setup-key", "edit":
+	case "list", "find", "get", "has", "name", "setup-key", "edit", "keys", "remove-key":
 		teamSync() // read with the current team data (silent, cheap, never fails)
 	}
 	if args[0] != "import" {
@@ -110,6 +113,10 @@ func cmdClient(args []string) {
 		clientRemove(args[1:])
 	case "setup-key":
 		clientSetupKey(args[1:])
+	case "keys":
+		clientKeys(args[1:])
+	case "remove-key":
+		clientRemoveKey(args[1:])
 	case "has":
 		clientHas(args[1:])
 	case "name":
@@ -375,6 +382,9 @@ func clientAdd(args []string) {
 	if *noKey {
 		return
 	}
+	if *identity == "" {
+		chooseKeyOnce(nil)
+	}
 	fmt.Printf("Installing SSH key on %s …\n", *sshTarget)
 	if err := remote.SetupKey(*sshTarget, *port, *identity); err != nil {
 		// Non-fatal: the entry is kept; fix access and re-run `mandos client setup-key`.
@@ -440,6 +450,9 @@ func clientSetupKey(args []string) {
 	if err != nil {
 		die("%v", err)
 	}
+	if identity == "" {
+		chooseKeyOnce(nil)
+	}
 	if all {
 		setupKeyAll(identity)
 		return
@@ -462,11 +475,18 @@ func clientSetupKey(args []string) {
 		}
 		die("%v", err)
 	}
+	which := ""
+	if k := identity; k != "" || remote.DefaultIdentity != "" {
+		if k == "" {
+			k = remote.DefaultIdentity
+		}
+		which = ": " + filepath.Base(k)
+	}
 	if already {
-		fmt.Printf("SSH key OK for %s (it already worked — nothing installed).\n", target)
+		fmt.Printf("SSH key OK for %s (it already worked%s — nothing installed).\n", target, which)
 		return
 	}
-	fmt.Printf("SSH key OK for %s (installed).\n", target)
+	fmt.Printf("SSH key OK for %s (installed%s).\n", target, which)
 }
 
 func clientHas(args []string) {
@@ -543,7 +563,15 @@ func explainSSHFailure(name string, code int, stderrTail string, batch bool) {
 	}
 	switch remote.Classify(stderrTail) {
 	case remote.FailAuth:
-		fmt.Fprintf(os.Stderr, "mandos: the server refused key login → mandos client setup-key %s\n", name)
+		if id := remote.DefaultIdentity; id != "" {
+			if t, _ := client.GetField(name, "ssh"); remote.IsMstudio(t) {
+				fmt.Fprintf(os.Stderr, "mandos: mStudio refused your key %s (mandos logs in with this key only) → add %s.pub to your mStudio profile\n", tildePath(id), tildePath(id))
+			} else {
+				fmt.Fprintf(os.Stderr, "mandos: the server refused your key %s (mandos logs in with this key only) → mandos client setup-key %s\n", tildePath(id), name)
+			}
+		} else {
+			fmt.Fprintf(os.Stderr, "mandos: the server refused key login → mandos client setup-key %s\n", name)
+		}
 		if batch {
 			fmt.Fprintln(os.Stderr, "mandos: if your key has a passphrase, it must be in the ssh agent (no prompts without a terminal) → ssh-add --apple-use-keychain ~/.ssh/id_ed25519")
 		}
@@ -757,7 +785,7 @@ func cmdConfig(args []string) {
 // tools). Empty output + exit 0 when the value is unset.
 func configGet(args []string) {
 	if len(args) != 1 {
-		die("usage: mandos config get <team-config|cloud-base|local|clients|mstudio-user|admin>")
+		die("usage: mandos config get <team-config|cloud-base|local|clients|mstudio-user|admin|identity>")
 	}
 	switch args[0] {
 	case "admin":
@@ -788,8 +816,10 @@ func configGet(args []string) {
 		fmt.Println(b)
 	case "local":
 		fmt.Println(config.LocalPath())
+	case "identity":
+		fmt.Println(config.Identity())
 	default:
-		die("unknown config key %q (want: team-config|cloud-base|local|clients|mstudio-user|admin)", args[0])
+		die("unknown config key %q (want: team-config|cloud-base|local|clients|mstudio-user|admin|identity)", args[0])
 	}
 }
 
@@ -824,6 +854,11 @@ func configPath() {
 		fmt.Println("mStudio:    (no mstudio_user — mStudio sites can't be imported)")
 	} else {
 		fmt.Printf("mStudio:    %s\n", u)
+	}
+	if id := config.Identity(); id == "" {
+		fmt.Println("key:        (none chosen — mandos key use <name>)")
+	} else {
+		fmt.Printf("key:        %s\n", tildePath(id))
 	}
 	if config.IsAdmin() {
 		fmt.Println("admin:      yes (may write the team registry)")
@@ -1008,6 +1043,8 @@ var helpTexts = map[string]string{
   remove <name>                          delete a client entry (alias: rm)
   setup-key <name> [--identity <key>]    (re)install your SSH key on the client's server
   setup-key --all                        … on every server that doesn't know it yet
+  keys <name> [--json]                   does your key log in there? which OTHER keys of yours do?
+  remove-key <name> <key>                take one of your other keys off that server
   has <name>                             exit 0 if the client exists, else 1
   name <id>                              the local name of the client with this id
   import [--dry-run] [--json] …          bring the team's clients into your registry
@@ -1122,14 +1159,35 @@ import doesn't bring it back (unless --include-ignored).
 	"client setup-key": `Usage: mandos client setup-key <name> [--identity <key>]
        mandos client setup-key --all [--identity <key>]
 
-(Re)installs your personal SSH key on the client's server: probes key auth first,
-then ssh-copy-id, then a manual authorized_keys append. Creates a local key if you
+(Re)installs your key for client servers (mandos key show) on the client's server:
+probes key auth with exactly that key first, then ssh-copy-id, then a manual
+authorized_keys append. With several keys and none chosen it asks once on a terminal
+which one is yours and remembers it (mandos key use); without a terminal ssh's default
+key is used. --identity installs another key this one time. Creates a local key if you
 have none. Password prompts go to the terminal, or a native dialog without one.
 
 --all: tests every client's server at once and installs the key only where it's
 missing — one password per server account, asked one after another, with the client
 named before each prompt. mStudio sites are never touched: their keys live in your
 mStudio profile. Exits 1 if any server still refuses your key afterwards.
+`,
+	"client keys": `Usage: mandos client keys <name> [--json]
+
+Checks your keys against the client's server, each on its own (no password, nothing
+changed): does YOUR key for client servers log in, and which of your OTHER keys in
+~/.ssh still get in there too. Status of your key: ok | missing (the server answers
+but doesn't take it → mandos client setup-key <name>) | unreachable | host-key | none
+(no key chosen → mandos key use) | gone (the chosen file is missing). Other keys are
+listed only for agenturserver accounts (mStudio keys live in your mStudio profile).
+`,
+	"client remove-key": `Usage: mandos client remove-key <name> <key>
+
+Removes one of your OTHER keys (a name in ~/.ssh or a path) from the server's
+~/.ssh/authorized_keys, so only your key for client servers stays. Refuses unless your
+own key logs in first; never removes your chosen key, nor a line the team placed
+(comment mandos:<person> — an admin removes that in the people section). Every other
+line stays byte for byte; refuses if the file changed while it ran; keeps
+authorized_keys.mandos-backup and restores it if your login fails afterwards.
 `,
 	"client has": `Usage: mandos client has <name>
 
@@ -1203,7 +1261,8 @@ Needs a person (a terminal or a dialog), so don't run these on your own:
   client add / client edit without flags (wizards), client setup-key (password
   dialog — gives up after 2 minutes). To change a field: mandos client set|unset.
 When mandos prints "→ mandos client setup-key <name>" or a passphrase/host-key hint,
-stop and tell the user — don't work around it with raw ssh.
+stop and tell the user — don't work around it with raw ssh. mandos logs in with the
+user's chosen key only (mandos key show); never change it (mandos key use) yourself.
 
 Snippet for ~/.claude/CLAUDE.md (everything else lives here, in the installed mandos):
 
@@ -1463,6 +1522,43 @@ Prints one resolved value, machine-readable. Empty line + exit 0 when unset.
   clients         the local client registry
   mstudio-user    your mStudio login
   admin           "yes" when this machine may change the team file, else empty
+  identity        your key for client servers (private key path), empty if none chosen
+`,
+	"key": `Usage: mandos key <subcommand>
+
+Your key for client servers. You may have several SSH keys (GitHub, deploy, private…);
+exactly one belongs on client servers. Once chosen, mandos installs only that key and
+logs in only with it — mandos ssh, mandos wp, scans, setup-key (ssh -i <key> -o
+IdentitiesOnly=yes). Stored in the local settings as identity: (env MANDOS_IDENTITY).
+
+  list [--json]        your keys in ~/.ssh (* = chosen; [team file: x] = an admin
+                       stored this public key for person x — likely the right one)
+  show                 the chosen key's path (empty + exit 0 if none)
+  use <name|path>      choose your key (a name in ~/.ssh, ~/… or an absolute path)
+  unset                forget the choice (ssh picks again: default keys / agent)
+
+After choosing: mandos client setup-key --all puts it on every server that lacks it;
+mandos client keys <name> shows which other keys of yours still get in somewhere.
+`,
+	"key list": `Usage: mandos key list [--json]
+
+Your SSH keys in ~/.ssh that have both halves (name + name.pub), usual defaults first.
+* marks your key for client servers. --json: {chosen, chosen_name, missing, keys:
+[{name, path, type, comment, fingerprint, chosen, team}]}.
+`,
+	"key show": `Usage: mandos key show
+
+Prints the path of your key for client servers. Empty line + exit 0 if none is chosen.
+`,
+	"key use": `Usage: mandos key use <name|path>
+
+Chooses your key for client servers: a file name in ~/.ssh (agentur_ed25519), ~/… or
+an absolute path; the .pub next to it must exist. From then on mandos installs and logs
+in with this key only. Put it everywhere: mandos client setup-key --all
+`,
+	"key unset": `Usage: mandos key unset
+
+Forgets your chosen key: mandos lets ssh pick again (its default keys and the agent).
 `,
 	"config init": `Usage: mandos config init [--team-config <path>] [--cloud-base <path>]
                           [--mstudio-user <login>] [--admin yes|no]
@@ -1496,6 +1592,8 @@ Usage: mandos <command> …
   client remove <name>                       delete a client entry
   client setup-key <name> [--identity <key>] (re)install your SSH key on the server
   client setup-key --all                     … on every server that doesn't know it yet
+  client keys <name> [--json]                your key there? other keys of yours that get in?
+  client remove-key <name> <key>             take one of your other keys off that server
   client has <name>                          exit 0 if the client exists, else 1
   client name <id>                           the local name of the client with this id
   client import [--dry-run]                  bring the team's clients into your registry
@@ -1517,6 +1615,8 @@ Usage: mandos <command> …
 
   server scan <ssh-login> [--json]           reachable? key login, WordPress, domain, folder
 
+  key list | show | use <name> | unset         your ONE key for client servers (mandos key --help)
+
   config path                                show resolved config + cloud paths
   config get <key>                           print one resolved value (machine-readable)
   config init [--team-config p] [--cloud-base p] [--mstudio-user u] [--admin yes|no]
@@ -1525,6 +1625,6 @@ Usage: mandos <command> …
   help agents                                how AI agents should use mandos
 
 Every command also takes -h / --help. Env overrides: MANDOS_CONFIG, MANDOS_CLIENTS,
-MANDOS_TEAM_CONFIG, MANDOS_CLOUD_BASE
+MANDOS_TEAM_CONFIG, MANDOS_CLOUD_BASE, MANDOS_IDENTITY
 `)
 }

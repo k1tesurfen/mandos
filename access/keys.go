@@ -293,3 +293,36 @@ func Sync(current string, want []Want, protected map[string]bool) Result {
 	}
 	return r
 }
+
+// RemoveOwn computes authorized_keys without the user's OWN key blob (`mandos client
+// remove-key`: one of your other keys, so only your mandos key stays). Every line that
+// holds the blob goes — with or without options, it is your key and you asked —, every
+// other line stays byte for byte. A line the TEAM placed (marked mandos:<person>) is
+// never touched: then nothing is removed and team names the person (an admin removes
+// it in the people section, or `team keys apply` would put it back). removed = lines
+// dropped (0 → content is current, unchanged).
+func RemoveOwn(current, blob string) (content string, removed int, team string) {
+	if current == "" {
+		return current, 0, ""
+	}
+	lines := strings.Split(strings.TrimSuffix(current, "\n"), "\n")
+	var out []string
+	for _, raw := range lines {
+		l := parseLine(raw)
+		if l.isKey && l.key.Blob == blob {
+			if p := l.managedBy(); p != "" {
+				return current, 0, p
+			}
+			removed++
+			continue
+		}
+		out = append(out, raw)
+	}
+	if removed == 0 {
+		return current, 0, ""
+	}
+	if len(out) == 0 {
+		return "", removed, ""
+	}
+	return strings.Join(out, "\n") + "\n", removed, ""
+}

@@ -192,3 +192,28 @@ func TestSyncOnlyRemovesExactMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveOwn(t *testing.T) {
+	mine := "AAAAC3NzaC1lZDI1NTE5AAAAIGq1"
+	other := "AAAAC3NzaC1lZDI1NTE5AAAAIGq2"
+	cur := "# comment\nssh-ed25519 " + other + " colleague\n" +
+		"ssh-ed25519 " + mine + " me@mac\n" +
+		`from="10.0.0.1" ssh-ed25519 ` + mine + " me@mac restricted\n"
+	got, n, team := RemoveOwn(cur, mine)
+	if n != 2 || team != "" || got != "# comment\nssh-ed25519 "+other+" colleague\n" {
+		t.Fatalf("got %q n=%d team=%q", got, n, team)
+	}
+	// not there: unchanged
+	if got, n, _ := RemoveOwn(cur, "AAAAnothere"); n != 0 || got != cur {
+		t.Fatalf("absent key changed the file: %q", got)
+	}
+	// a team-placed line: refused, nothing removed
+	team1 := "ssh-ed25519 " + mine + " mandos:anna\nssh-ed25519 " + mine + " me@mac\n"
+	if got, n, p := RemoveOwn(team1, mine); n != 0 || p != "anna" || got != team1 {
+		t.Fatalf("team line: got %q n=%d p=%q", got, n, p)
+	}
+	// the only line: empty file
+	if got, n, _ := RemoveOwn("ssh-ed25519 "+mine+" me\n", mine); n != 1 || got != "" {
+		t.Fatalf("only line: %q n=%d", got, n)
+	}
+}

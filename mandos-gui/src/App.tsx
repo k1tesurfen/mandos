@@ -9,7 +9,8 @@ import TeamView from "./TeamView";
 import AccessView, { Plan, applyOutcome } from "./AccessView";
 import NewTeamClient, { NewTeamClientArgs } from "./NewTeamClient";
 import ClientCompletion, { Completion, StepKey, freshSteps, judgeSteps } from "./ClientCompletion";
-import { ClientSummary, ConfigInfo, Change, ImportRow, NAME_RE, ScanResult, TeamEntry, isMstudio } from "./types";
+import { ClientSummary, ConfigInfo, Change, ImportRow, KeyCheck, KeyList, NAME_RE, ScanResult, TeamEntry, isMstudio, needsKeyChoice } from "./types";
+import KeyPicker, { KeyLine, suggestedKey } from "./KeyPicker";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -140,6 +141,17 @@ function App() {
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const [confirmInput, setConfirmInput] = useState<string>("");
 
+  // Your key for client servers (`mandos key list`): the only key mandos installs and
+  // logs in with. keyAsk: the one-time question before an install (several keys, none
+  // chosen). keyChecks: per client, does your key get in there and which OTHER keys of
+  // yours do (`client keys --json`) — once per client and session: every check is a few
+  // real logins, some with keys the server refuses (fail2ban counts those).
+  const [keys, setKeys] = useState<KeyList | null>(null);
+  const [keyAsk, setKeyAsk] = useState<{ client: string; pick: string } | null>(null);
+  const [keyChecks, setKeyChecks] = useState<Record<string, KeyCheck | "busy">>({});
+  const [hiddenOthers, setHiddenOthers] = useState<Record<string, boolean>>({});
+  const [addKeyPick, setAddKeyPick] = useState<string>("");
+
   // Self-update (GitHub Releases): checked once at start; installing restarts the app.
   const [update, setUpdate] = useState<{ version: string; current: string } | null>(null);
   const [updating, setUpdating] = useState(false);
@@ -223,6 +235,42 @@ function App() {
     }
   };
 
+  const loadKeys = async () => {
+    try {
+      setKeys(await invoke<KeyList>("run_json", { args: ["key", "list", "--json"] }));
+    } catch {
+      setKeys(null);
+    }
+  };
+
+  // Choose your key for client servers (`mandos key use`). Throws when mandos refuses.
+  const chooseKey = async (path: string) => {
+    log(await invoke<string>("run_sync", { args: ["key", "use", path] }));
+    await loadKeys();
+    setKeyChecks({}); // every server's answer depended on the old key
+  };
+  const chooseKeyReported = async (path: string) => {
+    try {
+      await chooseKey(path);
+      const name = path.split("/").pop();
+      setResult({ status: "ok", context: "Dein Schlüssel", title: `Dein Schlüssel für Kundenserver: ${name}`,
+        text: "mandos installiert ab jetzt nur noch diesen Schlüssel und meldet sich nur noch mit ihm an. Fehlt er auf einem Server, bringt ihn „Auf alle Server bringen“ dorthin." });
+    } catch (err: any) {
+      log(`${err}\n`);
+      setResult(syncErrorOutcome("Dein Schlüssel", "Der Schlüssel wurde nicht übernommen", err));
+    }
+  };
+
+  const checkKeys = async (name: string) => {
+    setKeyChecks((m) => ({ ...m, [name]: "busy" }));
+    try {
+      const r = await invoke<KeyCheck>("run_json", { args: ["client", "keys", name, "--json"] });
+      setKeyChecks((m) => ({ ...m, [name]: r }));
+    } catch {
+      setKeyChecks((m) => { const n = { ...m }; delete n[name]; return n; });
+    }
+  };
+
   // Team changes arrive while the app is open, too: re-sync when the window comes back
   // to the front (at most every 15 s — Drive is a file read, but no need to hammer it).
   const refreshRef = useRef(refreshClients);
@@ -241,6 +289,7 @@ function App() {
   useEffect(() => {
     refreshClients();
     loadConfig();
+    loadKeys();
     invoke<{ version: string; current: string } | null>("check_update").then(setUpdate).catch(() => {});
   }, []);
 
@@ -281,6 +330,11 @@ function App() {
     return () => { stale = true; };
   }, [selected, view, isRunning, syncTick]);
   useEffect(() => { setCloudState(null); }, [selected]);
+  useEffect(() => {
+    if (view !== "client" || !selected || isRunning || !keys?.chosen || keys.missing) return;
+    if (!keyChecks[selected] && clients.includes(selected)) checkKeys(selected);
+  }, [selected, view, isRunning, keys?.chosen, keyChecks, clients.join("|")]);
+  useEffect(() => { if (keyAsk && keyAsk.client !== selected) setKeyAsk(null); }, [selected]);
   const missingFolder = cloudState?.kind === "missing" ? cloudState.folder : null;
 
   // Backend event stream (logs + finished). The `cancelled` guard prevents the
@@ -301,6 +355,7 @@ function App() {
         setIsRunning(false);
         refreshClients();
         loadConfig();
+        loadKeys();
       });
       if (cancelled) { un1(); un2(); return; }
       unlisteners.push(un1, un2);
@@ -350,13 +405,28 @@ function App() {
     }), { client: name, action: "ssh" });
   };
 
-  const installKey = async (name = selected, target = orig.ssh || sel?.ssh || ""): Promise<RunResult | null> => {
+  const installKey = async (name = selected, target = orig.ssh || sel?.ssh || "", asked = false): Promise<RunResult | null> => {
     if (!name) return null;
+    if (!asked && needsKeyChoice(keys)) {
+      // Several keys, none chosen: ask once (on the page), then install.
+      setSelected(name);
+      setView("client");
+      setKeyAsk({ client: name, pick: suggestedKey(keys) });
+      return null;
+    }
+    setKeyAsk(null);
     const r = await runStream(["client", "setup-key", name],
       { running: runningOutcome(`Schlüssel installieren · ${name}`, "Schlüssel wird installiert …", "Falls nötig, fragt gleich ein Dialog nach dem Server-Passwort.") });
     if (!r) return null;
     finish(keyOutcome(name, target, r, { retry: () => installKey(name, target) }), { client: name, action: "key" });
+    if (r.code === 0) checkKeys(name);
     return r;
+  };
+
+  // One of your OTHER keys off a server, so only your key for client servers stays.
+  const removeOtherKey = async (name: string, key: string) => {
+    const r = await runStream(["client", "remove-key", name, key]);
+    if (r) checkKeys(name);
   };
 
   // ---- client detail actions ----------------------------------------------
@@ -472,10 +542,20 @@ function App() {
   const addNameValid = NAME_RE.test(addName);
   const addNameTaken = clients.includes(addName);
   const addRequiredOk = (addFields.ssh || "").trim() !== "" && (!addWordPress || (addFields.wp_root || "").trim().startsWith("/"));
-  const addReady = addNameValid && !addNameTaken && addRequiredOk;
+  const addKeyOk = !addInstallKey || !needsKeyChoice(keys) || (addKeyPick || suggestedKey(keys)) !== "";
+  const addReady = addNameValid && !addNameTaken && addRequiredOk && addKeyOk;
 
   const submitAdd = async () => {
     if (!addReady || isRunning) return;
+    if (addInstallKey && needsKeyChoice(keys)) {
+      try {
+        await chooseKey(addKeyPick || suggestedKey(keys));
+      } catch (err: any) {
+        log(`${err}\n`);
+        setResult(syncErrorOutcome(`Neuer Zugang · ${addName}`, "Der Schlüssel wurde nicht übernommen", err));
+        return;
+      }
+    }
     const args = ["client", "add", addName];
     for (const f of FIELDS) {
       if (!f.addFlag || (f.key === "wp_root" && !addWordPress)) continue;
@@ -744,6 +824,33 @@ function App() {
       : { tone: "muted", text: "nicht geprüft – Google Drive ist nicht eingehängt" };
   };
 
+  // ---- your key on this client's server ------------------------------------
+  const keyCheck = selected ? keyChecks[selected] : undefined;
+  const kc = keyCheck && keyCheck !== "busy" ? keyCheck : null;
+  const keyNote = (): FactNote | undefined => {
+    if (!keys) return undefined;
+    if (keys.missing) return { tone: "err", text: "die Schlüsseldatei fehlt – wähl in der Konfiguration einen anderen", action: { label: "Konfiguration", onClick: goConfig } };
+    if (!keys.chosen) {
+      return keys.keys.length > 1
+        ? { tone: "warn", text: "noch nicht festgelegt – mandos fragt beim ersten Installieren einmal nach", action: { label: "Jetzt festlegen", onClick: goConfig } }
+        : undefined;
+    }
+    if (keyCheck === "busy") return { tone: "busy", text: "wird geprüft …" };
+    if (!kc) return undefined;
+    const others = kc.others.map((o) => o.name).join(", ");
+    switch (kc.status) {
+      case "ok": return { tone: "ok", text: "✓ meldet sich an" };
+      case "missing":
+        return kc.mstudio
+          ? { tone: "warn", text: `mStudio nimmt ihn nicht – trag ${keys.chosen_name}.pub in deinem mStudio-Profil ein` }
+          : { tone: "warn", text: `noch nicht auf dem Server${others ? ` – dort kommst du gerade mit ${others} rein` : ""}`,
+              action: { label: "Jetzt installieren", onClick: () => installKey() } };
+      case "host-key": return { tone: "err", text: "der Host-Schlüssel des Servers ist unbekannt oder hat sich geändert" };
+      case "unreachable": return { tone: "muted", text: "nicht geprüft – der Server antwortet nicht" };
+      default: return undefined;
+    }
+  };
+
   const headerTitle = {
     client: `Kunde: ${selected}`, new: "Neuer Zugang", "team-new": "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Personen & Schlüssel", config: "Konfiguration",
   }[view];
@@ -960,6 +1067,11 @@ function App() {
                         </button>
                       )}
                       {orig.ssh && <span className="mono" title={orig.ssh}>{orig.ssh}{sel?.port ? ` · Port ${sel.port}` : ""}</span>}
+                      {keys?.chosen_name && !keys.missing && (
+                        <span className="key-chip" title="Dein Schlüssel für Kundenserver – mandos meldet sich nur mit ihm an">
+                          <Icon name="key" size={13} />{keys.chosen_name}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="hero-side">
@@ -992,13 +1104,65 @@ function App() {
                     disabled={isRunning || isMstudio(orig.ssh || sel?.ssh)}
                     tip={isMstudio(orig.ssh || sel?.ssh)
                       ? "mStudio-Seite: dein Schlüssel liegt in deinem mStudio-Profil (Onboarding) – hier gibt es nichts zu installieren."
-                      : "Installiert deinen SSH-Schlüssel auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog."}
+                      : `Installiert ${keys?.chosen_name && !keys.missing ? `deinen Schlüssel ${keys.chosen_name}` : "deinen SSH-Schlüssel"} auf dem Server (per ssh-copy-id). Falls ein Server-Passwort nötig ist, erscheint ein Passwort-Dialog.`}
                     mark={markOf("key")}
                     onClick={() => installKey()}
                   />
                 </div>
               </div>
 
+              {keyAsk && keyAsk.client === selected && keys && (
+                <div className="detail-card completion">
+                  <div className="card-head">
+                    <div className="detail-card-title">{keys.missing ? "Dein Schlüssel fehlt: wähl einen anderen" : "Einmal festlegen: dein Schlüssel für Kundenserver"}</div>
+                    <button className="btn-ghost" onClick={() => setKeyAsk(null)} disabled={isRunning}>Abbrechen</button>
+                  </div>
+                  <p className="form-hint">
+                    Du hast {keys.keys.length} SSH-Schlüssel. mandos installiert ab jetzt <b>nur noch diesen einen</b> auf Kundenservern und meldet sich auch nur mit ihm an.
+                    Ändern kannst du das jederzeit unter „Konfiguration“.
+                  </p>
+                  <KeyPicker keys={keys.keys} value={keyAsk.pick} onChange={(p) => setKeyAsk({ ...keyAsk, pick: p })} disabled={isRunning} name="key-ask" />
+                  <div className="detail-actions">
+                    <button className="btn-primary" disabled={!keyAsk.pick || isRunning} onClick={async () => {
+                      const name = keyAsk.client;
+                      try { await chooseKey(keyAsk.pick); } catch (err: any) {
+                        log(`${err}\n`);
+                        setResult(syncErrorOutcome("Dein Schlüssel", "Der Schlüssel wurde nicht übernommen", err));
+                        return;
+                      }
+                      await installKey(name, orig.ssh || sel?.ssh || "", true);
+                    }}>Festlegen und auf {keyAsk.client} installieren</button>
+                  </div>
+                </div>
+              )}
+              {kc && kc.status === "ok" && kc.others.length > 0 && !kc.mstudio && !hiddenOthers[selected] && (
+                <div className="detail-card warn-card">
+                  <div className="card-head">
+                    <div className="detail-card-title">Noch {kc.others.length === 1 ? "ein Schlüssel" : `${kc.others.length} Schlüssel`} von dir auf dem Server</div>
+                    <button className="btn-ghost" onClick={() => setHiddenOthers((h) => ({ ...h, [selected]: true }))} disabled={isRunning}>Lassen</button>
+                  </div>
+                  <p className="form-hint">
+                    Auf <span className="mono">{kc.target}</span> kommst du außer mit <b className="mono">{kc.chosen}</b> auch mit diesen Schlüsseln rein.
+                    Soll nur dein Schlüssel für Kundenserver drauf sein?
+                  </p>
+                  <div className="other-keys">
+                    {kc.others.map((o) => (
+                      <div key={o.name} className="key-line">
+                        <span className="key-ic"><Icon name="key" size={18} /></span>
+                        <div className="grow">
+                          <b className="mono">{o.name}</b>
+                          {o.team && <div className="choice-m">Steht in der Team-Datei bei „{o.team}“ – hat ein Admin ihn dort eingetragen, entfernt ihn auch nur ein Admin.</div>}
+                        </div>
+                        <button className="btn-primary" onClick={() => removeOtherKey(selected, o.name)} disabled={isRunning}>Vom Server entfernen</button>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="form-hint">
+                    Entfernt wird nur die Zeile mit genau diesem Schlüssel; alles andere in <span className="mono">authorized_keys</span> bleibt, wie es ist.
+                    mandos legt vorher eine Sicherung an und stellt sie wieder her, falls du danach nicht mehr reinkommst.
+                  </p>
+                </div>
+              )}
               {comp && (
                 <ClientCompletion
                   key={comp.client}
@@ -1052,6 +1216,12 @@ function App() {
                         <Fact label="Server-Art" value={isMstudio(orig.ssh) ? "mittwald mStudio" : "Agenturserver"} copy={false} mono={false} />
                         <Fact label="SSH-Ziel" value={orig.ssh} />
                         {sel?.port && <Fact label="Port" value={sel.port} />}
+                        {keys && (
+                          <Fact label="Dein Schlüssel" copy={false}
+                            value={keys.missing ? "" : keys.chosen_name || (keys.keys.length === 1 ? keys.keys[0].name : "")}
+                            empty={keys.missing ? "fehlt" : keys.keys.length === 0 ? "noch keiner – mandos legt beim Installieren einen an" : "noch nicht festgelegt"}
+                            note={keyNote()} />
+                        )}
                       </div>
                       <div className="fact-list">
                         <div className="fact-head">Website &amp; Ablage</div>
@@ -1171,8 +1341,15 @@ function App() {
                 </div>
                 <label className="checkbox-row">
                   <input type="checkbox" checked={addInstallKey} onChange={(e) => setAddInstallKey(e.target.checked)} />
-                  <span>SSH-Schlüssel jetzt installieren (ssh-copy-id)</span>
+                  <span>Deinen Schlüssel jetzt installieren (ssh-copy-id)</span>
                 </label>
+                {addInstallKey && keys && (needsKeyChoice(keys) ? (
+                  <div className="field-row">
+                    <span className="field-label">Dein Schlüssel für Kundenserver<em className="req">*</em></span>
+                    <span className="field-hint">Einmal festlegen – gilt dann für alle Kunden. Nur dieser Schlüssel kommt auf Server, und mandos meldet sich nur mit ihm an.</span>
+                    <KeyPicker keys={keys.keys} value={addKeyPick || suggestedKey(keys)} onChange={setAddKeyPick} disabled={isRunning} name="add-key" />
+                  </div>
+                ) : keys.chosen ? <KeyLine keys={keys} onChange={goConfig} /> : null)}
                 <div className="detail-actions">
                   <button className="btn-primary" onClick={submitAdd} disabled={!addReady || isRunning}>
                     Zugang anlegen
@@ -1187,7 +1364,8 @@ function App() {
           )}
 
           {view === "team-new" && config?.admin && (
-            <NewTeamClient isRunning={isRunning} mstudioUser={config?.mstudio_user || ""} onAdd={addTeamClient} goLocal={goNew} />
+            <NewTeamClient isRunning={isRunning} mstudioUser={config?.mstudio_user || ""} onAdd={addTeamClient} goLocal={goNew}
+              keys={keys} onChooseKey={chooseKey} goConfig={goConfig} />
           )}
 
           {view === "team" && config?.admin && (
@@ -1231,7 +1409,33 @@ function App() {
                     <dt>mStudio-Login</dt>
                     <dd><code>{config?.mstudio_user || "(nicht gesetzt)"}</code></dd>
                   </div>
+                  <div className="config-row">
+                    <dt>Dein Schlüssel</dt>
+                    <dd><code>{keys?.chosen || "(nicht festgelegt)"}</code></dd>
+                  </div>
                 </dl>
+              </div>
+
+              <div className="detail-card">
+                <div className="detail-card-title">Dein Schlüssel für Kundenserver</div>
+                <p className="form-hint">
+                  Nur dieser Schlüssel kommt auf Kundenserver, und mandos meldet sich nur mit ihm an – auch bei <span className="mono">mandos ssh</span>
+                  {" "}und <span className="mono">mandos wp</span>. Deine anderen Schlüssel (GitHub, Deploy, privat) bleiben, wo sie sind.
+                  {" "}Für mStudio-Seiten muss sein öffentlicher Teil in deinem mStudio-Profil stehen.
+                </p>
+                {keys?.missing && <p className="form-hint error">Die gewählte Datei <code>{keys.chosen}</code> gibt es nicht mehr – wähl einen anderen Schlüssel.</p>}
+                {!keys ? null : keys.keys.length === 0 ? (
+                  <p className="form-hint">Noch kein SSH-Schlüssel in <code>~/.ssh</code> – mandos legt beim ersten Installieren <code>~/.ssh/id_ed25519</code> an.</p>
+                ) : (
+                  <KeyPicker keys={keys.keys} value={keys.missing ? "" : keys.chosen} onChange={chooseKeyReported} disabled={isRunning} name="cfg-key" />
+                )}
+                {keys?.chosen && !keys.missing && (
+                  <div className="detail-actions">
+                    <button className="btn-ghost" onClick={() => runStream(["client", "setup-key", "--all"])} disabled={isRunning}>
+                      <Icon name="key" size={15} />Auf alle Server bringen, wo er fehlt
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="detail-card">

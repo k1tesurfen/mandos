@@ -210,9 +210,12 @@ func TestSetupKeyAll(t *testing.T) {
 	w.run(t, "client", "unset", "acme", "port") // the fake server listens on 22
 	w.run(t, "client", "add", "acme2", "--ssh", "u@acme.example", "--no-wordpress", "--no-key")
 	w.run(t, "client", "add", "cafe", "--ssh", "me@x.de@a-1@ssh.lashorst.project.host", "--no-wordpress", "--no-key")
-	r := w.wiz(t, "", "client", "setup-key", "--all")
+	r := w.wiz(t, "2\n", "client", "setup-key", "--all") // two keys, none chosen: asked once
 	if r.code != 0 {
 		t.Fatalf("setup-key --all: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "Which one is yours") {
+		t.Errorf("didn't ask for the key:\n%s", r.stderr)
 	}
 	if !strings.Contains(r.stdout, "[1/1] acme, acme2") || !strings.Contains(r.stdout, "key installed") || !strings.Contains(r.stdout, "mStudio (skipped)") {
 		t.Errorf("output:\n%s", r.stdout)

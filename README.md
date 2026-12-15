@@ -65,8 +65,20 @@ mandos config init \
   --cloud-base  "/…/GoogleDrive/…/LIVE_WEB" \
   --mstudio-user vorname@agentur.de      # your mStudio login (keys: mStudio profile)
 mandos client import                     # the team's clients → your registry, tested
+mandos key list                          # your SSH keys; * = your key for client servers
+mandos key use agentur_ed25519           # choose the ONE key mandos installs + logs in with
 mandos client setup-key --all            # your key onto every agenturserver lacking it
 ```
+
+**Your key for client servers.** You may have several SSH keys (GitHub, deploy, private,
+an old RSA); exactly one belongs on client servers. Once chosen (`mandos key use`, or the
+one-time question in the wizard / the GUI when you have several and none is chosen),
+mandos installs only that key and every mandos connection — `ssh`, `wp`, scans, key
+installs — offers only that key (`IdentitiesOnly`). `mandos client keys <name>` shows
+whether it works there and which of your OTHER keys still get in; `mandos client
+remove-key <name> <key>` takes one of those off (only once your key works, never a line
+the team placed, with a backup and a re-login check). wpsite runs its own SSH and isn't
+pinned to this key.
 
 From then on your connections are yours: `client add/edit/rename/remove` change only
 your `clients.yml`. Re-run `mandos client import` whenever the team file changed — it
@@ -142,6 +154,8 @@ mandos client add acme                 # guided wizard (see below)
 mandos client edit acme                # the same, with the current values as defaults
 mandos client setup-key acme           # (re)install your SSH key on the server
 mandos client setup-key --all          # … on every server that doesn't know it yet
+mandos client keys acme                # your key there? which other keys of yours get in?
+mandos client remove-key acme id_rsa   # take one of your other keys off that server
 mandos client rename acme acme-shop    # the id (and every tool's data) stays
 mandos client remove acme
 
@@ -165,9 +179,11 @@ step instead of taking a long flag command:
    from the paste are cleaned away.
 2. **Connection check** — port 22 first; only if nothing answers does it ask for the
    port (stored only when it isn't 22).
-3. **Key** — `a` = automatic (your default key / agent), `1`-`9` = a key from `~/.ssh`
-   (only keys with both halves are offered). It's installed right away — the server may
-   ask for its password once — because the next step needs key login.
+3. **Key** — your key for client servers. With several keys in `~/.ssh` and none chosen
+   yet, it asks once which one is yours (only keys with both halves are offered; one an
+   admin stored in the team file is pre-selected) and remembers it (`mandos key use`).
+   It's installed right away — the server may ask for its password once — because the
+   next step needs key login.
 4. **WordPress?** — yes: the server is searched for WordPress installs (several sites
    can share a host) and you pick one, each shown with path, WP version and URL; likely
    copies (staging clones, backup/old folders) are marked `(copy?)`. No: the client has

@@ -15,6 +15,7 @@
 //	MANDOS_CLIENTS       local client registry path
 //	MANDOS_TEAM_CONFIG   team (import source) file path
 //	MANDOS_CLOUD_BASE    Google Drive projects root
+//	MANDOS_IDENTITY      the user's key for client servers (private key path)
 package config
 
 import (
@@ -32,6 +33,10 @@ type Local struct {
 	CloudBase   string `yaml:"cloud_base,omitempty"`
 	MstudioUser string `yaml:"mstudio_user,omitempty"` // mStudio login: the per-user SSH prefix
 	Admin       bool   `yaml:"admin,omitempty"`        // may write the team file (soft gate)
+	// Identity is the user's ONE key for client servers (a private key path, usually
+	// ~/.ssh/<name>): the only one mandos installs and the only one it logs in with.
+	// Empty = not chosen yet (ssh's usual default keys / agent).
+	Identity string `yaml:"identity,omitempty"`
 }
 
 // LocalPath returns the per-user local config path (MANDOS_CONFIG override, else
@@ -135,6 +140,19 @@ func MstudioUser() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(l.MstudioUser), nil
+}
+
+// Identity returns the user's mandos key — the private key path, tilde-expanded
+// (MANDOS_IDENTITY override, else the local `identity`). "" when none is chosen.
+func Identity() string {
+	if p := os.Getenv("MANDOS_IDENTITY"); p != "" {
+		return ExpandTilde(p)
+	}
+	l, err := LoadLocal()
+	if err != nil {
+		return ""
+	}
+	return ExpandTilde(strings.TrimSpace(l.Identity))
 }
 
 // IsAdmin reports whether the local settings allow writing the team file.

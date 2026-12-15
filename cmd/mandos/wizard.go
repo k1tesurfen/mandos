@@ -416,37 +416,20 @@ func lastLine(s string) string {
 	return s
 }
 
-// stepKey: a = automatic (default key / agent), 1-9 = that key from ~/.ssh.
+// stepKey: your key for client servers. Chosen already → just say which; several keys
+// and none chosen → ask ONCE and remember it (`mandos key use`); one key or none → ssh's
+// default as before (none: mandos creates ~/.ssh/id_ed25519 when installing).
 func stepKey(p *prompter, d *draft) error {
-	keys, _ := remote.ListKeys()
-	if len(keys) == 0 {
-		p.say("No SSH key in ~/.ssh yet — mandos creates ~/.ssh/id_ed25519 for you.")
-		d.identity = ""
+	d.identity = "" // "" = your chosen key (remote.DefaultIdentity), else ssh's default
+	chooseKeyOnce(p)
+	if id := remote.DefaultIdentity; id != "" {
+		p.say("Key: %s (your key for client servers — change: mandos key use <name>)", tildePath(id))
 		return nil
 	}
-	p.say("Which SSH key should go onto the server?")
-	p.say("  a) automatic — your default key / agent (ssh decides, as usual)")
-	for i, k := range keys {
-		if i >= 9 {
-			break
-		}
-		p.say("  %d) %-24s %s  %s", i+1, k.Name, strings.TrimPrefix(k.Type, "ssh-"), k.Comment)
+	if keys, _ := remote.ListKeys(); len(keys) == 0 {
+		p.say("No SSH key in ~/.ssh yet — mandos creates ~/.ssh/id_ed25519 for you.")
 	}
-	for {
-		a, err := p.ask("Key", "a")
-		if err != nil {
-			return err
-		}
-		if strings.EqualFold(a, "a") {
-			d.identity = ""
-			return nil
-		}
-		if n, err := strconv.Atoi(a); err == nil && n >= 1 && n <= len(keys) && n <= 9 {
-			d.identity = keys[n-1].Private
-			return nil
-		}
-		p.say("  answer a, or a number from the list")
-	}
+	return nil
 }
 
 // stepInstallKey installs the chosen key (may ask the SERVER password once), then checks

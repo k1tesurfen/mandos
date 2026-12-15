@@ -107,6 +107,9 @@ func TestHelpEverywhere(t *testing.T) {
 		{"server", "--help"}, {"server", "scan", "--help"}, {"server", "scan", "u@h", "--help"}, {"help", "server", "scan"},
 		{"config", "--help"}, {"config", "path", "--help"}, {"config", "get", "--help"},
 		{"config", "init", "--help"}, {"config", "init", "-h"},
+		{"key", "--help"}, {"key", "-h"}, {"help", "key"}, {"key", "list", "--help"}, {"key", "show", "--help"},
+		{"key", "use", "--help"}, {"key", "unset", "-h"},
+		{"client", "keys", "--help"}, {"client", "remove-key", "--help"}, {"help", "client", "remove-key"},
 	}
 	for _, args := range cases {
 		r := w.run(t, args...)

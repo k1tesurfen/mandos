@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { NAME_RE, TeamEntry, parseLogin } from "./types";
+import { KeyList, NAME_RE, TeamEntry, needsKeyChoice, parseLogin } from "./types";
+import KeyPicker, { KeyLine, suggestedKey } from "./KeyPicker";
 
 // NEUER KUNDE (admins only): name + SSH login is all it takes. The client goes into the
 // team file at once (App.addTeamClient), its page opens, and mandos fills in the rest
@@ -18,13 +19,20 @@ interface Props {
   mstudioUser: string;
   onAdd: (a: NewTeamClientArgs) => Promise<void>;
   goLocal: () => void;
+  keys: KeyList | null;                        // your keys (`mandos key list`)
+  onChooseKey: (path: string) => Promise<void>; // `mandos key use`
+  goConfig: () => void;
 }
 
-export default function NewTeamClient({ isRunning, mstudioUser, onAdd, goLocal }: Props) {
+export default function NewTeamClient({ isRunning, mstudioUser, onAdd, goLocal, keys, onChooseKey, goConfig }: Props) {
   const [names, setNames] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"ssh" | "mstudio">("ssh");
   const [login, setLogin] = useState("");
+  // Several keys, none chosen: the admin picks theirs here once (the scan installs it).
+  const [keyPick, setKeyPick] = useState("");
+  const askKey = needsKeyChoice(keys);
+  const pick = keyPick || suggestedKey(keys);
 
   useEffect(() => {
     if (isRunning) return;
@@ -39,10 +47,13 @@ export default function NewTeamClient({ isRunning, mstudioUser, onAdd, goLocal }
   const parsed = kind === "ssh" ? parseLogin(raw) : null;
   const msPart = kind === "mstudio" ? raw.replace(/^ssh\s+/, "") : "";
   const msValid = /^[^@\s]+@ssh\.[a-z0-9-]+\.project\.host$/i.test(msPart);
-  const ready = nameValid && !nameTaken && (kind === "ssh" ? !!parsed : msValid);
+  const ready = nameValid && !nameTaken && (kind === "ssh" ? !!parsed : msValid) && (!askKey || pick !== "");
 
   const submit = async () => {
     if (!ready || isRunning) return;
+    if (askKey) {
+      try { await onChooseKey(pick); } catch { return; }
+    }
     let a: NewTeamClientArgs;
     if (kind === "ssh" && parsed) {
       const args = ["team", "add", name, "--ssh", parsed.target, "--no-wordpress"];
@@ -104,6 +115,20 @@ export default function NewTeamClient({ isRunning, mstudioUser, onAdd, goLocal }
                   </span>
             )}
           </label>
+          {keys && askKey && (
+            <div className="field-row">
+              <span className="field-label">Dein Schlüssel für Kundenserver<em className="req">*</em></span>
+              <span className="field-hint">Einmal festlegen – gilt dann für alle Kunden. mandos installiert nur diesen Schlüssel und meldet sich nur mit ihm an.</span>
+              <KeyPicker keys={keys.keys} value={pick} onChange={setKeyPick} disabled={isRunning} name="new-key" />
+            </div>
+          )}
+          {keys && !askKey && keys.chosen && (
+            <div className="field-row">
+              <span className="field-label">Dein Schlüssel</span>
+              <KeyLine keys={keys} onChange={goConfig} />
+              {kind === "mstudio" && <span className="field-hint">Bei mStudio muss er in deinem mStudio-Profil stehen – mandos kann ihn dort nicht installieren.</span>}
+            </div>
+          )}
         </div>
         <div className="detail-actions">
           <button className="btn-primary" onClick={submit} disabled={!ready || isRunning}>Kunde anlegen</button>
