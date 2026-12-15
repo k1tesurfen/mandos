@@ -426,7 +426,12 @@ function App() {
   // One of your OTHER keys off a server, so only your key for client servers stays.
   const removeOtherKey = async (name: string, key: string) => {
     const r = await runStream(["client", "remove-key", name, key]);
-    if (r) checkKeys(name);
+    if (!r) return;
+    if (r.code === 0 && /nothing to remove/.test(r.output)) {
+      setResult({ status: "warn", context: `Schlüssel · ${name}`, title: `${key} stand gar nicht in authorized_keys`,
+        text: "Es wurde nichts entfernt. Die Liste wird neu geprüft." });
+    }
+    checkKeys(name);
   };
 
   // ---- client detail actions ----------------------------------------------
@@ -839,14 +844,14 @@ function App() {
     if (!kc) return undefined;
     const others = kc.others.map((o) => o.name).join(", ");
     switch (kc.status) {
-      case "ok": return { tone: "ok", text: "✓ meldet sich an" };
+      case "ok": return { tone: "ok", text: "✓ meldet sich an", action: { label: "Erneut prüfen", onClick: () => checkKeys(kc.client) } };
       case "missing":
         return kc.mstudio
           ? { tone: "warn", text: `mStudio nimmt ihn nicht – trag ${keys.chosen_name}.pub in deinem mStudio-Profil ein` }
           : { tone: "warn", text: `noch nicht auf dem Server${others ? ` – dort kommst du gerade mit ${others} rein` : ""}`,
               action: { label: "Jetzt installieren", onClick: () => installKey() } };
       case "host-key": return { tone: "err", text: "der Host-Schlüssel des Servers ist unbekannt oder hat sich geändert" };
-      case "unreachable": return { tone: "muted", text: "nicht geprüft – der Server antwortet nicht" };
+      case "unreachable": return { tone: "muted", text: "nicht geprüft – der Server antwortet nicht", action: { label: "Erneut prüfen", onClick: () => checkKeys(kc.client) } };
       default: return undefined;
     }
   };
@@ -941,7 +946,7 @@ function App() {
           <div className="nav-section clients-section">
             <div className="section-header">
               <span>KUNDEN</span>
-              <button onClick={refreshClients} disabled={isRunning} className="refresh-btn" title="Kundenliste neu laden">
+              <button onClick={() => { setKeyChecks({}); setHiddenOthers({}); refreshClients(); }} disabled={isRunning} className="refresh-btn" title="Kundenliste neu laden (und Schlüssel neu prüfen)">
                 <Icon name="refresh" size={19} />
               </button>
             </div>

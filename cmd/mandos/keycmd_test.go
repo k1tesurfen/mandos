@@ -11,12 +11,15 @@ import (
 // fakeKeyServers is fakeServers with real key checking: a login works only when the
 // offered key's public half is in that server's authorized_keys — with -i exactly that
 // key (as IdentitiesOnly would), without -i any of the user's ~/.ssh/*.pub (ssh's
-// defaults / the agent). So "which key gets in" is decided by the file, like sshd does.
+// defaults / the agent). Like real ssh, the IdentityFile keys of ~/.ssh/config are offered
+// TOO — unless -F points elsewhere (mandos's pinned config). So "which key gets in" is
+// decided by the file, like sshd does.
 const fakeKeyServers = `#!/bin/bash
-target=""; id=""; rest=()
+target=""; id=""; cfg=""; rest=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -i) id="$2"; shift 2 ;;
+    -F) cfg="$2"; shift 2 ;;
     -o|-p|-l|-S) shift 2 ;;
     -*) shift ;;
     *) if [ -z "$target" ]; then target="$1"; else rest+=("$1"); fi; shift ;;
@@ -27,7 +30,11 @@ home="$FAKE_SERVERS/$target"
 [ -d "$home" ] || { echo "ssh: Could not resolve hostname ${target#*@}" >&2; exit 255; }
 ak="$home/.ssh/authorized_keys"
 in_ak() { for p in "$@"; do b=$(awk '{print $2}' "$p" 2>/dev/null); [ -n "$b" ] && [ -f "$ak" ] && grep -qF -- "$b" "$ak" && return 0; done; return 1; }
-if [ -n "$id" ]; then in_ak "$id.pub"; else in_ak "$HOME"/.ssh/*.pub; fi || { echo "$target: Permission denied (publickey)." >&2; exit 255; }
+extra=()
+if [ -z "$cfg" ] && [ -f "$HOME/.ssh/config" ]; then
+  for f in $(awk 'tolower($1)=="identityfile"{print $2}' "$HOME/.ssh/config"); do extra+=("${f/#\~/$HOME}.pub"); done
+fi
+if [ -n "$id" ]; then in_ak "$id.pub" "${extra[@]}"; else in_ak "$HOME"/.ssh/*.pub; fi || { echo "$target: Permission denied (publickey)." >&2; exit 255; }
 case "${rest[*]}" in
   true) exit 0 ;;
   "sh -s") HOME="$home" exec sh -s ;;
@@ -57,6 +64,9 @@ func TestKeyChooseCheckAndRemove(t *testing.T) {
 		t.Fatal(r.stderr)
 	}
 	w.server(t, "me@shop.example", "# hoster's line\n"+oldPub+"\n"+bobPub+"\n")
+	// A common ~/.ssh/config: a key for every host. ssh adds it to any -i key, so without
+	// mandos's pinned config every key would seem to log in (and agentur_ed25519 too).
+	os.WriteFile(filepath.Join(ssh, "config"), []byte("Host *\n  ServerAliveInterval 30\n  IdentityFile ~/.ssh/id_ed25519\n"), 0o600)
 	if r := w.m(t, "client", "add", "shop", "--ssh", "me@shop.example", "--no-wordpress", "--no-key"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}

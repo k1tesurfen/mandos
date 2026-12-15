@@ -25,7 +25,7 @@ const fakeServers = `#!/bin/bash
 target=""; rest=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o|-p|-i|-l|-S) shift 2 ;;
+    -o|-p|-i|-l|-S|-F) shift 2 ;;
     -*) shift ;;
     *) if [ -z "$target" ]; then target="$1"; else rest+=("$1"); fi; shift ;;
   esac

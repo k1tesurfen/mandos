@@ -109,7 +109,12 @@ once at start (`initIdentity`): when set, EVERY connection (`Exec`/`Output`/`Scr
 identity still wins. Unset = the old behaviour (ssh's defaults/agent) — never pin a key
 the user didn't choose (agent-only keys, 1Password). `chooseKeyOnce` asks ONCE on a
 terminal when there are several keys and none is chosen (wizard key step, `setup-key`,
-`client add` with a key install); without a terminal it only hints on stderr. A chosen
+`client add` with a key install); without a terminal it only hints on stderr. Pinning
+needs `-F` too: ssh ADDS ~/.ssh/config's IdentityFile keys (e.g. `Host *`) to `-i`, even
+with IdentitiesOnly — tests of one key then succeed with another and ssh-copy-id skips
+installs. So `identityOpts` also passes `-F <controlDir>/pinned_ssh_config`
+(`pinnedConfig`: user + system config, Includes expanded inline, IdentityFile lines
+dropped, everything else kept). A chosen
 key whose file is gone stops installs (`requireIdentityFile`). `client keys` probes your
 key and each OTHER key on its own (real logins — the GUI does it once per client and
 session, fail2ban counts refused keys); `client remove-key` removes one of your other

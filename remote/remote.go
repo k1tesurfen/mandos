@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -251,12 +252,140 @@ func effectiveIdentity(identity string) string {
 // common) disconnects with "Too many authentication failures" before the password
 // prompt that ssh-copy-id needs. With no identity we must stay silent — ssh-copy-id
 // takes the keys it installs from `ssh-add -L`, so pinning would leave it nothing.
+//
+// -F: ssh ADDS every IdentityFile from ~/.ssh/config (a "Host *" block is common) to the
+// -i key and offers those too — even with IdentitiesOnly — so "only this key" would be
+// a lie, a test of one key could succeed with another, and ssh-copy-id would skip an
+// install because the config key already gets in. So a pinned connection reads a copy
+// of the config without IdentityFile lines (pinnedConfig); without one, -F is left out.
 func identityOpts(identity string) []string {
 	identity = effectiveIdentity(identity)
 	if identity == "" {
 		return nil
 	}
-	return []string{"-i", identity, "-o", "IdentitiesOnly=yes"}
+	a := []string{"-i", identity, "-o", "IdentitiesOnly=yes"}
+	if cfg, err := pinnedConfig(); err == nil {
+		a = append(a, "-F", cfg)
+	}
+	return a
+}
+
+var (
+	pinnedOnce sync.Once
+	pinnedPath string
+	pinnedErr  error
+)
+
+// pinnedConfig writes (once per process) the user's ssh config — ~/.ssh/config, then
+// the system's /etc/ssh/ssh_config, both with every Include expanded in place — minus
+// all IdentityFile lines, and returns its path. Everything else (Host aliases, User,
+// Port, ProxyJump, …) stays as the user wrote it. MANDOS_SSH_CONFIG / MANDOS_SSH_SYSCONFIG
+// override the sources (tests).
+func pinnedConfig() (string, error) {
+	pinnedOnce.Do(func() {
+		if err := SetupMux(); err != nil {
+			pinnedErr = err
+			return
+		}
+		home, _ := os.UserHomeDir()
+		userCfg := os.Getenv("MANDOS_SSH_CONFIG")
+		if userCfg == "" {
+			userCfg = filepath.Join(home, ".ssh", "config")
+		}
+		sysCfg := os.Getenv("MANDOS_SSH_SYSCONFIG")
+		if sysCfg == "" {
+			sysCfg = "/etc/ssh/ssh_config"
+		}
+		var b strings.Builder
+		b.WriteString("# written by mandos: your ssh config without IdentityFile lines, so a pinned\n# key (-i … IdentitiesOnly) is the ONLY key offered. Regenerated on every run.\n")
+		expandConfig(&b, userCfg, filepath.Join(home, ".ssh"), home, 0)
+		b.WriteString("\nMatch all\n")
+		expandConfig(&b, sysCfg, "/etc/ssh", home, 0)
+		p := filepath.Join(controlDir(), "pinned_ssh_config")
+		tmp := fmt.Sprintf("%s.%d", p, os.Getpid())
+		if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
+			pinnedErr = err
+			return
+		}
+		if err := os.Rename(tmp, p); err != nil {
+			os.Remove(tmp)
+			pinnedErr = err
+			return
+		}
+		pinnedPath = p
+	})
+	return pinnedPath, pinnedErr
+}
+
+// expandConfig copies one ssh config file into b without IdentityFile lines, replacing
+// each Include with the (equally filtered) files it names. Relative Include paths are
+// resolved against base (~/.ssh for the user's files, /etc/ssh for the system's), as
+// ssh does. An Include inside a Host/Match block is conditional in ssh; inline, the
+// included Host lines would swallow the rest of the block — so the block's header is
+// repeated after an include that changed it.
+func expandConfig(b *strings.Builder, path, base, home string, depth int) {
+	data, err := os.ReadFile(path)
+	if err != nil || depth > 16 {
+		return
+	}
+	header := "Match all" // the block we're in (top level = everything)
+	for _, raw := range strings.Split(string(data), "\n") {
+		key, rest := configKeyword(raw)
+		switch key {
+		case "identityfile":
+			continue
+		case "host", "match":
+			header = strings.TrimSpace(raw)
+		case "include":
+			changed := false
+			for _, pat := range strings.Fields(rest) {
+				pat = strings.Trim(pat, `"`)
+				if strings.HasPrefix(pat, "~/") {
+					pat = filepath.Join(home, pat[2:])
+				} else if !filepath.IsAbs(pat) {
+					pat = filepath.Join(base, pat)
+				}
+				files, _ := filepath.Glob(pat)
+				for _, f := range files {
+					before := b.Len()
+					b.WriteString("# include " + f + "\n")
+					expandConfig(b, f, base, home, depth+1)
+					if blockIn(b.String()[before:]) {
+						changed = true
+					}
+				}
+			}
+			if changed {
+				b.WriteString(header + "\n")
+			}
+			continue
+		}
+		b.WriteString(raw + "\n")
+	}
+}
+
+// configKeyword returns a config line's keyword (lowercase) and the rest, for both
+// "Keyword value" and "Keyword=value".
+func configKeyword(line string) (string, string) {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return "", ""
+	}
+	i := strings.IndexAny(t, " \t=")
+	if i < 0 {
+		return strings.ToLower(t), ""
+	}
+	return strings.ToLower(t[:i]), strings.TrimLeft(t[i:], " \t=")
+}
+
+// blockIn: does this config text open a Host or Match block?
+func blockIn(text string) bool {
+	for _, l := range strings.Split(text, "\n") {
+		if k, _ := configKeyword(l); k == "host" || k == "match" {
+			return true
+		}
+	}
+	return false
 }
 
 // portOpts returns "-p <port>" for a non-default port, nothing for "" or "22". The

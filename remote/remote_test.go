@@ -240,10 +240,19 @@ func TestIdentityOpts(t *testing.T) {
 	if got := identityOpts(""); got != nil {
 		t.Errorf("identityOpts(\"\") = %q, want nil (ssh-copy-id needs the agent)", got)
 	}
+	dir := t.TempDir()
+	t.Setenv("MANDOS_MUX_DIR", filepath.Join(dir, "mux"))
+	t.Setenv("MANDOS_SSH_CONFIG", filepath.Join(dir, "config"))
+	os.WriteFile(filepath.Join(dir, "config"), []byte("Host *\n  IdentityFile ~/.ssh/other\n  User u\n"), 0o600)
 	got := identityOpts("/k")
-	want := []string{"-i", "/k", "-o", "IdentitiesOnly=yes"}
-	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Errorf("identityOpts(%q) = %q, want %q", "/k", got, want)
+	want := []string{"-i", "/k", "-o", "IdentitiesOnly=yes", "-F"}
+	if len(got) != 6 || strings.Join(got[:5], " ") != strings.Join(want, " ") {
+		t.Fatalf("identityOpts(%q) = %q, want %q + the pinned config", "/k", got, want)
+	}
+	// -F: the user's config, but no key of its own may join the pinned one.
+	cfg, err := os.ReadFile(got[5])
+	if err != nil || !strings.Contains(string(cfg), "User u") || strings.Contains(string(cfg), "~/.ssh/other") {
+		t.Errorf("pinned config %s (%v):\n%s", got[5], err, cfg)
 	}
 }
 
@@ -285,5 +294,34 @@ func TestPortOpts(t *testing.T) {
 	}
 	if got := portOpts("2222"); len(got) != 2 || got[0] != "-p" || got[1] != "2222" {
 		t.Errorf("portOpts(2222) = %v", got)
+	}
+}
+
+// The pinned config keeps everything but IdentityFile, expands Includes in place
+// (relative to ~/.ssh), and repeats the enclosing block header after an include that
+// opened blocks of its own.
+func TestExpandConfigDropsIdentityFiles(t *testing.T) {
+	dir := t.TempDir()
+	sshDir := filepath.Join(dir, ".ssh")
+	os.MkdirAll(filepath.Join(sshDir, "conf.d"), 0o700)
+	os.WriteFile(filepath.Join(sshDir, "conf.d", "work"), []byte("Host work\n  HostName w.example\n  IdentityFile ~/.ssh/work\n"), 0o600)
+	os.WriteFile(filepath.Join(sshDir, "config"), []byte(
+		"Include conf.d/*\nHost a\n  User u\n  IdentityFile=~/.ssh/a\nHost *\n  Include conf.d/work\n  ServerAliveInterval 30\n  identityfile ~/.ssh/id_ed25519\n"), 0o600)
+	var b strings.Builder
+	expandConfig(&b, filepath.Join(sshDir, "config"), sshDir, dir, 0)
+	got := b.String()
+	for _, l := range strings.Split(got, "\n") {
+		if k, _ := configKeyword(l); k == "identityfile" {
+			t.Errorf("IdentityFile survived: %q", l)
+		}
+	}
+	for _, want := range []string{"HostName w.example", "Host a\n  User u", "Host work"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q:\n%s", want, got)
+		}
+	}
+	// ServerAliveInterval belongs to "Host *" again after the included "Host work".
+	if !strings.Contains(got, "Host *\n  ServerAliveInterval 30") {
+		t.Errorf("enclosing block not restored after the include:\n%s", got)
 	}
 }
