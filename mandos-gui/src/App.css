@@ -54,7 +54,7 @@
   --island-gap: 17px;
   --island-radius-outer: 12px;               /* top-right, bottom-right */
   --island-radius-inner: var(--radius-lg);   /* top-left, bottom-left */
-  --titlebar-height: 52px;   /* room for the traffic lights above the brand */
+  --titlebar-height: 48px;   /* room for the traffic lights above the brand */
 }
 
 * {
@@ -113,7 +113,9 @@ body {
 }
 
 .sidebar-header {
-  padding: 6px 20px 18px 25px;   /* +5px left so the brand icon sits a touch further from the edge */
+  /* +5px left so the brand icon sits a touch further from the edge; top/bottom put the
+     brand roughly midway between the traffic lights and the KUNDEN label */
+  padding: 6px 20px 0 25px;
   border-bottom: 1px solid transparent;   /* separator removed; the 1px keeps the spacing */
 }
 
@@ -143,7 +145,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow: hidden;   /* only the client list scrolls; SYSTEM always stays visible */
-  padding: 16px 16px;
+  padding: 10px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 24px;
