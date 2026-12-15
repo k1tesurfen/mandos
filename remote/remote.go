@@ -447,7 +447,7 @@ func InstallKeyOut(target, port, identity string, out io.Writer) (already bool, 
 		c := exec.Command("ssh-copy-id", a...)
 		c.Env = append(os.Environ(), apEnv...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, out, os.Stderr
-		return false, runPrompting(c)
+		return false, installed(runPrompting(c), target, port, identity, out)
 	}
 
 	// macOS fallback: append the public key over a normal ssh session.
@@ -467,7 +467,22 @@ func InstallKeyOut(target, port, identity string, out io.Writer) (already bool, 
 	c.Env = append(os.Environ(), apEnv...)
 	c.Stdin = strings.NewReader(string(data))
 	c.Stdout, c.Stderr = out, os.Stderr
-	return false, runPrompting(c)
+	return false, installed(runPrompting(c), target, port, identity, out)
+}
+
+// installed judges an install by a real login with the key, not by the tool's exit
+// code: some hosts (IONOS) end a command that ran completely with exit 255, so
+// ssh-copy-id reports a failure although the key is there. If the key logs in now, it
+// is installed; otherwise the tool's error stands.
+func installed(err error, target, port, identity string, out io.Writer) error {
+	if err == nil {
+		return nil
+	}
+	if res, _ := Probe(target, port, identity); res == ProbeOK {
+		fmt.Fprintf(out, "(the install reported %v, but key login works now — the key is installed)\n", err)
+		return nil
+	}
+	return err
 }
 
 // askpassSetup writes a tiny wrapper script that execs `mandos askpass` and returns the

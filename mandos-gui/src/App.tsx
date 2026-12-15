@@ -403,6 +403,8 @@ function App() {
       installKey: () => installKey(name),
       copy: () => { copyText(`mandos ssh ${name}\n${r.output}`); },
     }), { client: name, action: "ssh" });
+    // A key installed outside mandos (ssh-copy-id by hand) shows up right away.
+    if (r.code === 0 && keys?.chosen) checkKeys(name);
   };
 
   const installKey = async (name = selected, target = orig.ssh || sel?.ssh || "", asked = false): Promise<RunResult | null> => {

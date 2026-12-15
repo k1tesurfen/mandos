@@ -169,3 +169,22 @@ func TestKeyChooseCheckAndRemove(t *testing.T) {
 		t.Errorf("key unset left %q", r.stdout)
 	}
 }
+
+// Some hosts (IONOS) end a completed command with exit 255: ssh-copy-id then "fails"
+// although the key is there. setup-key judges by a login with the key instead.
+func TestSetupKeyTrustsTheLoginNotTheExitCode(t *testing.T) {
+	w := newWizWorld(t)
+	w.run(t, "client", "unset", "acme", "port") // the fake server listens on 22
+	os.WriteFile(filepath.Join(w.state, "copyid_exit255"), nil, 0o644)
+	r := w.wiz(t, "1\n", "client", "setup-key", "acme")
+	if r.code != 0 || !strings.Contains(r.stdout, "installed") {
+		t.Fatalf("exit %d\nstdout: %s\nstderr: %s", r.code, r.stdout, r.stderr)
+	}
+	// …but a real failure (nothing installed) still fails.
+	w2 := newWizWorld(t)
+	w2.run(t, "client", "unset", "acme", "port")
+	w2.openPort = "2200" // ssh-copy-id can't connect
+	if r := w2.wiz(t, "1\n", "client", "setup-key", "acme"); r.code == 0 {
+		t.Errorf("a failed install exited 0:\n%s\n%s", r.stdout, r.stderr)
+	}
+}

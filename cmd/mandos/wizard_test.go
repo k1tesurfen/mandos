@@ -51,6 +51,8 @@ echo "ssh-copy-id $*" >> "$FAKE_STATE/log"
 port=22; while [ $# -gt 0 ]; do [ "$1" = -p ] && port="$2"; shift; done
 [ "$port" = "${FAKE_OPEN_PORT:-22}" ] || { echo "connection refused" >&2; exit 1; }
 touch "$FAKE_STATE/key_installed"; echo "Number of key(s) added: 1"
+[ -f "$FAKE_STATE/copyid_exit255" ] && exit 255   # like IONOS: done, but exit 255
+exit 0
 `
 
 type wizWorld struct {
