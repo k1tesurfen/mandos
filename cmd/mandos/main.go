@@ -25,7 +25,7 @@ import (
 	"mandos/remote"
 )
 
-const version = "0.5.0"
+const version = "0.5.1"
 
 func main() {
 	args := os.Args[1:]
