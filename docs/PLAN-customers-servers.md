@@ -48,9 +48,9 @@ Customer  ksk                  one Drive folder, one entry in the app's sidebar
 | 10 | Keys | One key per person, as today. Access per customer (including future servers) or per server. |
 | 11 | Backups | `<project>/100_Backup/<server name>/`, each server with its own newest 5 and its own `wp-staging/`. |
 | 12 | Existing backups | Moved once with a wpsite command, on the only Mac that uses wpsite. |
-| 15 | No forced update | Colleagues stay on mandos 0.5.1 as long as they like. Only admins must update before the migration. |
 | 13 | Replica address | `<server name>.test`, so two servers of one customer can run side by side. |
 | 14 | Old server ends | Admin removes it from the team file. Its backups stay in the Drive as an archive. |
+| 15 | No forced update | Colleagues stay on mandos 0.5.1 as long as they like. Only admins must update before the migration. |
 
 ## Data model
 
@@ -160,6 +160,7 @@ Lookup order: local name → team name → customer name (decision 9).
 9. **Drive folder switch.** `_backup_track_domain` does nothing when the customer has more
    than one server. It prints a hint instead, and an admin changes the folder by hand.
    This also has to skip its local fallback (`client_set cloud_folder`).
+
 ### Phase 2: mandos CLI
 
 1. Parse, write and validate `customers:`, `customer:` and the new `access` form.
