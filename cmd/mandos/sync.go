@@ -34,6 +34,7 @@ import (
 const syncReadTimeout = 3 * time.Second
 
 func teamSync() {
+	defer showNotices()
 	if os.Getenv("MANDOS_NO_SYNC") != "" {
 		return
 	}
@@ -86,11 +87,11 @@ func teamSync() {
 	if old, err := os.ReadFile(stampPath); err == nil && string(old) == sig {
 		return // nothing changed since the last sync
 	}
-	entries, err := team.Parse(r.b)
+	file, err := team.ParseFile(r.b)
 	if err != nil {
 		return
 	}
-	applied, err := syncApply(entries)
+	applied, err := syncApply(file)
 	if err != nil {
 		return
 	}
@@ -102,7 +103,7 @@ func teamSync() {
 }
 
 // syncApply applies the Create/Update actions of the import plan; returns what it did.
-func syncApply(entries []team.Entry) ([]string, error) {
+func syncApply(file team.File) ([]string, error) {
 	mstudioUser, err := config.MstudioUser()
 	if err != nil {
 		return nil, err
@@ -118,20 +119,34 @@ func syncApply(entries []team.Entry) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var done []string
-	for _, a := range team.Plan(entries, locals, ignored, mstudioUser, false) {
+	plan := team.Plan(file, locals, ignored, mstudioUser, false)
+	if err := applyNames(file, plan); err != nil {
+		return nil, err
+	}
+	var done, notices []string
+	for _, a := range plan {
+		if a.Notice != "" {
+			notices = append(notices, a.Notice)
+		}
+	}
+	keepNotices(notices)
+	for _, a := range plan {
 		switch a.Kind {
 		case team.Create:
-			if err := client.ApplyTeam(a.Name, a.Entry.ID, a.Fields); err != nil {
+			if err := client.ApplyTeam(a.Name, a.Entry.ID, a.Fields, a.Entry.Name, a.Entry.Customer); err != nil {
 				return done, err
 			}
 			done = append(done, a.Name+" (new)")
 		case team.Update:
-			if err := client.ApplyTeam(a.Name, a.Entry.ID, a.Fields); err != nil {
+			if err := client.ApplyTeam(a.Name, a.Entry.ID, a.Fields, a.Entry.Name, a.Entry.Customer); err != nil {
 				return done, err
 			}
 			var keys []string
 			for _, c := range a.Changes {
+				if c.Key == "name" {
+					keys = append(keys, "was "+c.From)
+					continue
+				}
 				keys = append(keys, c.Key)
 			}
 			sort.Strings(keys)

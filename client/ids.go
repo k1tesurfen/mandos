@@ -2,6 +2,7 @@ package client
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -98,6 +99,11 @@ func NameOf(id string) (string, error) {
 func Rename(old, new string) error {
 	if !ValidName(new) {
 		return fmt.Errorf("invalid client name %q (lowercase letters, digits, hyphens; not starting/ending with '-')", new)
+	}
+	if why, err := NameConflict(new, old); err != nil {
+		return err
+	} else if why != "" {
+		return errors.New(why + " — choose another name")
 	}
 	f, err := config.ClientFileWrite()
 	if err != nil {
@@ -202,8 +208,9 @@ func IsTeamField(key string) bool { return teamFields[key] }
 // ApplyTeam links client name to team id: creates it if needed, sets id (replacing a
 // local one — used when the user links an existing client), origin: team and the given
 // access fields, in one comment-preserving write. Fields not given stay untouched;
-// port "" removes the local port (it goes with the team's target).
-func ApplyTeam(name, id string, fields map[string]string) error {
+// port "" removes the local port (it goes with the team's target). teamName and customer
+// are stored along with it (see customers.go).
+func ApplyTeam(name, id string, fields map[string]string, teamName, customer string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("invalid client name %q", name)
 	}
@@ -230,6 +237,8 @@ func ApplyTeam(name, id string, fields map[string]string) error {
 		mapSet(cm, "id", scalar(id))
 	}
 	mapSet(cm, "origin", scalar(OriginTeam))
+	setOrDelete(cm, "team_name", teamName)
+	setOrDelete(cm, "customer", customer)
 	for _, k := range []string{"ssh", "port", "wp_root", "domain", "cloud_folder"} {
 		v, ok := fields[k]
 		switch {

@@ -66,7 +66,7 @@ func clientImport(args []string) {
 	if teamPath == "" {
 		die("no team file configured — run: mandos config init --team-config <…/01_Global/mandos/mandos.team.yml>")
 	}
-	entries, err := team.Load(teamPath)
+	file, err := team.LoadFile(teamPath)
 	if err != nil {
 		die("%v", err)
 	}
@@ -83,7 +83,7 @@ func clientImport(args []string) {
 	if err != nil {
 		die("%v", err)
 	}
-	if mstudioUser == "" && ask && hasMstudio(entries) {
+	if mstudioUser == "" && ask && hasMstudio(file.Entries) {
 		p.say("Some team sites are on mittwald mStudio. Their SSH login starts with YOUR mStudio login.")
 		u, err := p.ask("Your mStudio login (e-mail; Enter = skip those sites for now)", "")
 		if err != nil {
@@ -111,7 +111,19 @@ func clientImport(args []string) {
 	if err != nil {
 		die("%v", err)
 	}
-	plan := team.Plan(entries, locals, ignored, mstudioUser, *inclIgnored)
+	plan := team.Plan(file, locals, ignored, mstudioUser, *inclIgnored)
+
+	if !*dry { // the names first, all at once (clients may swap theirs)
+		must(applyNames(file, plan))
+		if _, taken, err = planLocals(); err != nil {
+			die("%v", err)
+		}
+		for _, a := range plan {
+			if a.Kind == team.Create {
+				taken[a.Name] = true // a clash never gets the name of a client created below
+			}
+		}
+	}
 
 	links := map[string]bool{}
 	for _, id := range link {
@@ -141,13 +153,13 @@ func clientImport(args []string) {
 			// --auto leaves every decision (clash, dropped site, mStudio login) untouched
 			// and reports it as still pending, exactly like the dry run.
 			r.Action = string(a.Kind)
-			r.Note = planNote(a)
+			r.Note = joinNotes(a.Notice, planNote(a))
 			results = append(results, r)
 			continue
 		}
 		switch a.Kind {
 		case team.Create, team.Update:
-			must(client.ApplyTeam(a.Name, a.Entry.ID, a.Fields))
+			must(client.ApplyTeam(a.Name, a.Entry.ID, a.Fields, a.Entry.Name, a.Entry.Customer))
 			if wasIgnored[a.Entry.ID] {
 				must(client.Unignore(a.Entry.ID))
 			}
@@ -157,7 +169,7 @@ func clientImport(args []string) {
 		case team.Clash:
 			name, linkIt := resolveClash(p, a, links, renames, taken)
 			taken[name] = true
-			must(client.ApplyTeam(name, a.Entry.ID, a.Fields))
+			must(client.ApplyTeam(name, a.Entry.ID, a.Fields, a.Entry.Name, a.Entry.Customer))
 			r.Name = name
 			if linkIt {
 				r.Action, r.Note = "linked", "your client "+name+" is now linked to the team entry (its id changed to the team's)"
@@ -166,7 +178,7 @@ func clientImport(args []string) {
 			}
 		case team.Gone:
 			r.ID = a.Entry.ID
-			if resolveGone(p, a, drops) {
+			if resolveGone(p, a, drops) || dropsOld(drops, locals, a) {
 				must(client.Delete(a.Name))
 				r.Action = "removed"
 			} else {
@@ -179,7 +191,13 @@ func clientImport(args []string) {
 		case team.Invalid:
 			r.Action, r.Note = "invalid", a.Reason
 		}
+		r.Note = joinNotes(a.Notice, r.Note)
 		results = append(results, r)
+	}
+	if *auto { // what earlier background syncs changed about names (the GUI shows it)
+		for _, n := range takeNotices() {
+			results = append(results, importResult{Action: "notice", Note: n})
+		}
 	}
 
 	if !*dry && !*noProbe {
@@ -202,6 +220,13 @@ func hasMstudio(es []team.Entry) bool {
 		}
 	}
 	return false
+}
+
+func joinNotes(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
 }
 
 func planNote(a team.Action) string {
@@ -284,6 +309,16 @@ func resolveGone(p *prompter, a team.Action, drops map[string]bool) bool {
 	return ok
 }
 
+// dropsOld: --drop given with the name the client had before this import renamed it.
+func dropsOld(drops map[string]bool, locals []team.Local, a team.Action) bool {
+	for _, l := range locals {
+		if l.ID == a.Entry.ID && drops[l.Name] {
+			return true
+		}
+	}
+	return false
+}
+
 // probeAll tests the connection of every imported/linked client, in parallel.
 func probeAll(rs []importResult) {
 	var wg sync.WaitGroup
@@ -331,6 +366,10 @@ func printImport(rs []importResult, dry bool) {
 	count := map[string]int{}
 	keyMissing, mstudioRefused := 0, 0
 	for _, r := range rs {
+		if r.Action == "notice" {
+			fmt.Printf("  note       %s\n", r.Note)
+			continue
+		}
 		count[r.Action]++
 		line := fmt.Sprintf("  %-10s %s", r.Action, r.Name)
 		if r.Team != "" && r.Team != r.Name {
@@ -392,7 +431,7 @@ func planLocals() ([]team.Local, map[string]bool, error) {
 	locals := make([]team.Local, 0, len(all))
 	taken := map[string]bool{}
 	for _, c := range all {
-		locals = append(locals, team.Local{Name: c.Name, ID: c.ID, Origin: c.Origin, Fields: map[string]string{
+		locals = append(locals, team.Local{Name: c.Name, ID: c.ID, Origin: c.Origin, TeamName: c.TeamName, Customer: c.Customer, Fields: map[string]string{
 			"ssh": c.SSH, "port": c.Port, "wp_root": c.WPRoot, "domain": c.Domain, "cloud_folder": c.CloudFolder,
 		}})
 		taken[c.Name] = true

@@ -98,13 +98,14 @@ func TestImportUpdatesByIDAndRespectsTombstones(t *testing.T) {
 	if w.get(t, "acme-shop", "ssh") != "web2@acme.example" || w.get(t, "acme-shop", "domain") != "acme.de" {
 		t.Error("team field not updated or local field lost")
 	}
-	if w.run(t, "client", "has", "acme").code == 0 {
-		t.Error("import re-created the renamed client under its team name")
+	// (has answers for the team's name too, so look at the list.)
+	if l := w.run(t, "client", "list").stdout; l != "acme-shop\nbaker\ncafe\n" {
+		t.Errorf("import re-created the renamed client under its team name: %q", l)
 	}
 	// The admin renames it in the team file: the colleague's own name stays.
 	w.writeTeam(t, strings.Replace(strings.Replace(teamBody, "web@acme.example", "web2@acme.example", 1), "  acme:", "  acme-gmbh:", 1))
 	if r := w.run(t, "client", "import", "--no-probe"); r.code != 0 ||
-		w.run(t, "client", "has", "acme-shop").code != 0 || w.run(t, "client", "has", "acme-gmbh").code == 0 {
+		w.run(t, "client", "list").stdout != "acme-shop\nbaker\ncafe\n" {
 		t.Errorf("team rename changed the local name:\n%s%s", r.stdout, r.stderr)
 	}
 	// Removed locally → skipped, until --include-ignored.

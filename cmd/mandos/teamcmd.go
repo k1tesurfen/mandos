@@ -20,7 +20,7 @@ import (
 
 func cmdTeam(args []string) {
 	if len(args) == 0 {
-		die("usage: mandos team <list|assign-ids|tidy|add|edit|set|unset|rename|remove|people|person|keys> … (try: mandos team --help)")
+		die("usage: mandos team <list|assign-ids|tidy|add|edit|set|unset|rename|remove|customer|migrate-customers|people|person|keys> … (try: mandos team --help)")
 	}
 	helpIfFirst(args, "team")
 	if len(args) > 1 {
@@ -29,7 +29,7 @@ func cmdTeam(args []string) {
 			sub = "remove"
 		}
 		helpIfFirst(args[1:], "team "+sub)
-		if (sub == "person" || sub == "keys") && len(args) > 2 { // team person add --help
+		if (sub == "person" || sub == "keys" || sub == "customer") && len(args) > 2 { // team person add --help
 			nested := args[1]
 			if nested == "rm" {
 				nested = "remove"
@@ -44,7 +44,8 @@ func cmdTeam(args []string) {
 	if path == "" {
 		die("no team file configured — run: mandos config init --team-config <…/01_Global/mandos/mandos.team.yml>")
 	}
-	if args[0] != "list" && !config.IsAdmin() {
+	reads := args[0] == "list" || (args[0] == "customer" && len(args) > 1 && args[1] == "list")
+	if !reads && !config.IsAdmin() {
 		die("changing the team file is for admins — on an admin's machine: mandos config init --admin yes")
 	}
 	rest := args[1:]
@@ -70,6 +71,10 @@ func cmdTeam(args []string) {
 		teamAdd(path, rest)
 	case "edit":
 		teamEdit(path, rest)
+	case "customer":
+		teamCustomer(path, rest)
+	case "migrate-customers":
+		teamMigrateCustomers(path, rest)
 	case "people":
 		teamPeople(path, rest)
 	case "person":
@@ -91,13 +96,19 @@ func cmdTeam(args []string) {
 			die("usage: mandos team rename <name> <new-name>")
 		}
 		must(team.Rename(path, rest[0], rest[1]))
-		fmt.Printf("Renamed %q to %q in the team file (same id — colleagues' local names don't change).\n", rest[0], rest[1])
+		fmt.Printf("Renamed %q to %q in the team file (same id). It arrives everywhere; only names somebody chose themselves stay.\n", rest[0], rest[1])
 	case "remove", "rm":
 		if len(rest) != 1 {
 			die("usage: mandos team remove <name>")
 		}
+		before, _ := team.LoadFile(path)
 		must(team.Remove(path, rest[0]))
 		fmt.Printf("Removed %q from the team file. Colleagues are asked at their next import whether to remove it too; your own copy stays (mandos client remove).\n", rest[0])
+		for _, e := range before.Entries {
+			if cu := before.CustomerByID(e.Customer); e.Name == rest[0] && cu != nil && len(before.ServersOf(cu.ID)) == 1 {
+				fmt.Printf("The customer %q has no servers left — remove it too: mandos team customer remove %s\n", cu.Name, cu.Name)
+			}
+		}
 	default:
 		die("unknown team subcommand %q (try: mandos team --help)", args[0])
 	}
@@ -115,6 +126,8 @@ type teamEntryJSON struct {
 	CloudFolder string `json:"cloud_folder,omitempty"`
 	Problem     string `json:"problem,omitempty"`
 	Local       string `json:"local_name,omitempty"` // your client linked to it, if any
+	CustomerID  string `json:"customer_id,omitempty"`
+	Customer    string `json:"customer,omitempty"` // the customer's team name
 }
 
 func teamList(path string, args []string) {
@@ -123,10 +136,11 @@ func teamList(path string, args []string) {
 	if len(args) != 0 {
 		die("usage: mandos team list [--ids] [--json]")
 	}
-	entries, err := team.Load(path)
+	file, err := team.LoadFile(path)
 	if err != nil {
 		die("%v", err)
 	}
+	entries := file.Entries
 	if asJSON {
 		linked := map[string]string{}
 		if pairs, err := client.ListIDs(); err == nil {
@@ -136,7 +150,12 @@ func teamList(path string, args []string) {
 		}
 		out := []teamEntryJSON{}
 		for _, e := range entries {
-			out = append(out, teamEntryJSON{e.Name, e.ID, e.SSH, e.Mstudio, e.Port, e.WPRoot, e.Domain, e.CloudFolder, e.Problem(), linked[e.ID]})
+			j := teamEntryJSON{Name: e.Name, ID: e.ID, SSH: e.SSH, Mstudio: e.Mstudio, Port: e.Port, WPRoot: e.WPRoot,
+				Domain: e.Domain, CloudFolder: e.CloudFolder, Problem: e.Problem(), Local: linked[e.ID], CustomerID: e.Customer}
+			if cu := file.CustomerByID(e.Customer); cu != nil {
+				j.Customer = cu.Name
+			}
+			out = append(out, j)
 		}
 		printJSON(out)
 		return
@@ -168,6 +187,8 @@ func teamAdd(path string, args []string) {
 	noWP := fs.Bool("no-wordpress", false, "not a WordPress site")
 	domain := fs.String("domain", "", "production domain")
 	folder := fs.String("cloud-folder", "", "Drive project-folder name")
+	customer := fs.String("customer", "", "add the server to this customer")
+	newCustomer := fs.String("new-customer", "", "create this customer along with its first server")
 	parseFlags(fs, args, "team add")
 	if *name == "" && *fromLocal == "" && fs.NArg() == 1 { // flags first, name last
 		*name = fs.Arg(0)
@@ -178,7 +199,7 @@ func teamAdd(path string, args []string) {
 	}
 
 	if *fromLocal != "" {
-		teamPublish(path, *fromLocal, *name)
+		teamPublish(path, *fromLocal, *name, *customer, *newCustomer)
 		return
 	}
 	if *name == "" {
@@ -201,9 +222,9 @@ func teamAdd(path string, args []string) {
 	if p == "22" {
 		p = ""
 	}
-	id, err := team.Add(path, *name, "", map[string]string{
+	id, err := team.AddServer(path, *name, "", map[string]string{
 		"ssh": *sshT, "mstudio": *mstudio, "port": p, "wp_root": *wpRoot, "domain": *domain, "cloud_folder": *folder,
-	})
+	}, *customer, *newCustomer)
 	if err != nil {
 		die("%v", err)
 	}
@@ -211,7 +232,8 @@ func teamAdd(path string, args []string) {
 }
 
 // teamPublish puts a local client into the team file under its id and links it.
-func teamPublish(path, local, teamName string) {
+func teamPublish(path, local, teamName, customer, newCustomer string) {
+	local = localName(local)
 	c, err := client.Get(local)
 	if err != nil {
 		die("%v", err)
@@ -234,7 +256,7 @@ func teamPublish(path, local, teamName string) {
 	} else {
 		f["ssh"], f["port"] = c.SSH, c.Port
 	}
-	if _, err := team.Add(path, teamName, c.ID, f); err != nil {
+	if _, err := team.AddServer(path, teamName, c.ID, f, customer, newCustomer); err != nil {
 		die("%v", err)
 	}
 	must(client.Set(local, "origin", client.OriginTeam))
@@ -324,6 +346,10 @@ func teamEdit(path string, args []string) {
 	for _, c := range changes {
 		if c.Key == team.AccessDropped {
 			fmt.Printf("  no longer in the access list of: %s (mStudio — access comes from their mStudio profile)\n", c.From)
+			continue
+		}
+		if c.Key == team.FolderShared {
+			fmt.Printf("  the same Drive folder for the customer's other servers: %s\n", c.From)
 			continue
 		}
 		fmt.Printf("  %s: %s → %s\n", c.Key, orNone(c.From), orNone(c.To))

@@ -154,8 +154,19 @@ func AssignIDs(path string) ([]string, error) {
 
 // Add creates an entry. id "" mints one. Returns the id.
 func Add(path, name, id string, fields map[string]string) (string, error) {
+	return AddServer(path, name, id, fields, "", "")
+}
+
+// AddServer is Add for a customer: either an existing one (customer, its team name) or a
+// new one (newCustomer), created in the same write. With neither, the server gets a
+// customer of its own name once the file has customers at all; before the migration it
+// stays without one. The customer's Drive folder is the server's too.
+func AddServer(path, name, id string, fields map[string]string, customer, newCustomerName string) (string, error) {
 	if !nameRe.MatchString(name) {
 		return "", fmt.Errorf("invalid client name %q (lowercase letters, digits, hyphens; not starting/ending with '-')", name)
+	}
+	if customer != "" && newCustomerName != "" {
+		return "", fmt.Errorf("give either an existing customer or a new one, not both")
 	}
 	if id == "" {
 		id = NewID()
@@ -164,7 +175,8 @@ func Add(path, name, id string, fields map[string]string) (string, error) {
 	if p := e.Problem(); p != "" {
 		return "", fmt.Errorf("%s: %s", name, p)
 	}
-	err := edit(path, func(cn *yaml.Node) error {
+	err := editTop(path, func(top *yaml.Node) error {
+		cn := clientsNode(top)
 		if mapGet(cn, name) != nil {
 			return fmt.Errorf("the team file already has a client %q", name)
 		}
@@ -173,14 +185,54 @@ func Add(path, name, id string, fields map[string]string) (string, error) {
 				return fmt.Errorf("the team file already has this id (as %q)", cn.Content[i].Value)
 			}
 		}
+		folder, customerID := fields["cloud_folder"], ""
+		if c := mapGet(top, "customers"); customer == "" && newCustomerName == "" && c != nil && len(c.Content) > 0 {
+			if err := serverNameFree(top, name, ""); err != nil {
+				return err
+			}
+			newCustomerName = name
+		}
+		switch {
+		case customer != "":
+			c := mapGet(mapGet(top, "customers"), customer)
+			if c == nil || str(c, "id") == "" {
+				return fmt.Errorf("the team file has no customer %q (mandos team customer list)", customer)
+			}
+			customerID = str(c, "id")
+			switch own := str(c, "cloud_folder"); {
+			case own == "":
+			case folder == "":
+				folder = own
+			case folder != own:
+				return fmt.Errorf("%s's Drive folder is %q, not %q — a customer has one folder for all its servers", customer, own, folder)
+			}
+		case newCustomerName != "":
+			var err error
+			if customerID, err = newCustomer(top, newCustomerName, folder); err != nil {
+				return err
+			}
+		}
+		if err := serverNameFree(top, name, customerID); err != nil {
+			return err
+		}
 		m := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 		mapSet(m, "id", scalar(id))
+		if customerID != "" {
+			mapSet(m, "customer", scalar(customerID))
+		}
 		for _, k := range []string{"ssh", "mstudio", "port", "wp_root", "domain", "cloud_folder"} {
-			if v := fields[k]; v != "" {
+			v := fields[k]
+			if k == "cloud_folder" {
+				v = folder
+			}
+			if v != "" {
 				mapSet(m, k, scalar(v))
 			}
 		}
 		mapSet(cn, name, m)
+		if customerID != "" && folder != "" {
+			shareFolder(top, customerID, folder, name)
+		}
 		return nil
 	})
 	return id, err
@@ -190,6 +242,10 @@ func Add(path, name, id string, fields map[string]string) (string, error) {
 func Set(path, name, key, value string) error {
 	if !allowedKeys[key] {
 		return fmt.Errorf("the team file holds access fields only (ssh, mstudio, port, wp_root, domain, cloud_folder), not %q", key)
+	}
+	if key == "cloud_folder" { // shared with the customer's other servers
+		_, err := Modify(path, name, map[string]string{key: value}, false)
+		return err
 	}
 	return edit(path, func(cn *yaml.Node) error {
 		m := mapGet(cn, name)
@@ -211,6 +267,10 @@ func Set(path, name, key, value string) error {
 // the same write (keys never go to mStudio — access there comes from each person's
 // mStudio profile): that change comes last, as Change{Key: AccessDropped, From: the
 // people's names, comma-separated}.
+//
+// A Drive folder belongs to the customer: changing it on one server writes it to the
+// customer and all its servers in the same write; the others are reported as
+// Change{Key: FolderShared, From: their names, To: the folder}.
 func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, error) {
 	for k := range set {
 		if !allowedKeys[k] {
@@ -276,7 +336,15 @@ func Modify(path, name string, set map[string]string, dryRun bool) ([]Change, er
 				changes = append(changes, Change{AccessDropped, strings.Join(who, ", "), ""})
 			}
 		}
-		if dryRun || len(changes) == 0 {
+		shared := false
+		if folder, given := want["cloud_folder"]; given && str(m, "customer") != "" {
+			var others []string
+			others, shared = shareFolder(top, str(m, "customer"), folder, name)
+			if len(others) > 0 {
+				changes = append(changes, Change{FolderShared, strings.Join(others, ", "), folder})
+			}
+		}
+		if dryRun || (len(changes) == 0 && !shared) {
 			return errNoWrite
 		}
 		return nil
@@ -294,29 +362,10 @@ const AccessDropped = "access_dropped"
 // dropAccess removes id from every person's access LIST (access: all stays as it is)
 // and returns the names of the people it was removed from.
 func dropAccess(top *yaml.Node, id string) []string {
-	pn := mapGet(top, "people")
-	if id == "" || pn == nil || pn.Kind != yaml.MappingNode {
+	if id == "" {
 		return nil
 	}
-	var who []string
-	for i := 0; i+1 < len(pn.Content); i += 2 {
-		a := mapGet(pn.Content[i+1], "access")
-		if a == nil || a.Kind != yaml.SequenceNode {
-			continue
-		}
-		kept := a.Content[:0:0]
-		for _, n := range a.Content {
-			if n.Kind == yaml.ScalarNode && n.Value == id {
-				continue
-			}
-			kept = append(kept, n)
-		}
-		if len(kept) != len(a.Content) {
-			a.Content = kept
-			who = append(who, pn.Content[i].Value)
-		}
-	}
-	return who
+	return editAccess(top, func(p *Person) bool { return drop(&p.Access, id) })
 }
 
 // errNoWrite makes edit stop before writing (dry run, or nothing changed).
@@ -326,6 +375,13 @@ var errNoWrite = errors.New("no write")
 func Unset(path, name, key string) error {
 	if key == "id" {
 		return fmt.Errorf("the id of a client never changes")
+	}
+	if key == "customer" {
+		return fmt.Errorf("a server changes its customer with: mandos team customer move")
+	}
+	if key == "cloud_folder" {
+		_, err := Modify(path, name, map[string]string{key: ""}, false)
+		return err
 	}
 	return edit(path, func(cn *yaml.Node) error {
 		m := mapGet(cn, name)
@@ -342,12 +398,16 @@ func Rename(path, old, new string) error {
 	if !nameRe.MatchString(new) {
 		return fmt.Errorf("invalid client name %q", new)
 	}
-	return edit(path, func(cn *yaml.Node) error {
+	return editTop(path, func(top *yaml.Node) error {
+		cn := clientsNode(top)
 		if mapGet(cn, new) != nil {
 			return fmt.Errorf("the team file already has a client %q", new)
 		}
 		for i := 0; i+1 < len(cn.Content); i += 2 {
 			if cn.Content[i].Value == old {
+				if err := serverNameFree(top, new, str(cn.Content[i+1], "customer")); err != nil {
+					return err
+				}
 				cn.Content[i].Value = new
 				return nil
 			}

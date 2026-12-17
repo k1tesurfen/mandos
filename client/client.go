@@ -29,7 +29,9 @@ import (
 type Client struct {
 	Name        string         `yaml:"-"`
 	ID          string         `yaml:"id,omitempty"`
-	Origin      string         `yaml:"origin,omitempty"` // "team" = linked to the team file by id
+	Origin      string         `yaml:"origin,omitempty"`    // "team" = linked to the team file by id
+	TeamName    string         `yaml:"team_name,omitempty"` // the last team name seen (differs from Name = renamed here)
+	Customer    string         `yaml:"customer,omitempty"`  // the customer's id (see customers.go)
 	SSH         string         `yaml:"ssh,omitempty"`
 	Port        string         `yaml:"port,omitempty"`    // only when not 22
 	WPRoot      string         `yaml:"wp_root,omitempty"` // empty = not a WordPress client
@@ -136,8 +138,8 @@ func All() ([]Client, error) {
 	return out, nil
 }
 
-// Find returns the clients whose name, domain, cloud_folder or ssh target contains
-// text — case-insensitive, and forgiving about how a domain is written
+// Find returns the clients whose name, team name, customer, domain, cloud_folder or ssh
+// target contains text — case-insensitive, and forgiving about how a domain is written
 // ("https://www.Muster-GmbH.de/kontakt" looks for "muster-gmbh.de"). Exact hits (the
 // name, or the domain / folder itself) come first, then registry order.
 func Find(text string) ([]Client, error) {
@@ -149,16 +151,26 @@ func Find(text string) ([]Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	customers, err := Customers()
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]Customer{}
+	for _, c := range customers {
+		byID[c.ID] = c
+	}
 	var exact, partial []Client
 	for _, c := range all {
-		fields := []string{strings.ToLower(c.Name), normHost(c.Domain), normHost(c.CloudFolder), strings.ToLower(c.SSH)}
+		cu := byID[c.Customer]
+		fields := []string{strings.ToLower(c.SSH), strings.ToLower(c.Name), strings.ToLower(c.TeamName), normHost(c.Domain), normHost(c.CloudFolder),
+			strings.ToLower(cu.TeamName), strings.ToLower(cu.Name)}
 		hit, isExact := false, false
 		for i, f := range fields {
 			if f == "" || !strings.Contains(f, needle) {
 				continue
 			}
 			hit = true
-			if f == needle && i < 3 { // name/domain/folder; an ssh target is never "the" answer
+			if f == needle && i > 0 { // names/domain/folder; an ssh target is never "the" answer
 				isExact = true
 			}
 		}

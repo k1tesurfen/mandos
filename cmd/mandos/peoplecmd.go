@@ -42,11 +42,12 @@ type personKeyJSON struct {
 }
 
 type personJSON struct {
-	Name    string          `json:"name"`
-	Keys    []personKeyJSON `json:"keys"`
-	All     bool            `json:"all"`
-	Access  []clientRefJSON `json:"access"`
-	Problem string          `json:"problem,omitempty"`
+	Name      string          `json:"name"`
+	Keys      []personKeyJSON `json:"keys"`
+	All       bool            `json:"all"`
+	Access    []clientRefJSON `json:"access"`    // single servers
+	Customers []clientRefJSON `json:"customers"` // whole customers, future servers included
+	Problem   string          `json:"problem,omitempty"`
 }
 
 type clientRefJSON struct {
@@ -63,17 +64,20 @@ func teamPeople(path string, args []string) {
 	if err != nil {
 		die("%v", err)
 	}
-	entries, err := team.Load(path)
+	file, err := team.LoadFile(path)
 	if err != nil {
 		die("%v", err)
 	}
-	names := map[string]string{}
-	for _, e := range entries {
+	names, customers := map[string]string{}, map[string]string{}
+	for _, e := range file.Entries {
 		names[e.ID] = e.Name
+	}
+	for _, c := range file.Customers {
+		customers[c.ID] = c.Name
 	}
 	out := []personJSON{}
 	for _, p := range people {
-		pj := personJSON{Name: p.Name, Keys: []personKeyJSON{}, All: p.All, Access: []clientRefJSON{}, Problem: p.Problem}
+		pj := personJSON{Name: p.Name, Keys: []personKeyJSON{}, All: p.All, Access: []clientRefJSON{}, Customers: []clientRefJSON{}, Problem: p.Problem}
 		for _, s := range p.Keys {
 			if k, err := access.ParseKey(s); err == nil {
 				pj.Keys = append(pj.Keys, personKeyJSON{Type: k.Type, Fingerprint: k.Fingerprint(), Comment: k.Comment})
@@ -83,6 +87,9 @@ func teamPeople(path string, args []string) {
 		}
 		for _, id := range p.Access {
 			pj.Access = append(pj.Access, clientRefJSON{ID: id, Name: names[id]})
+		}
+		for _, id := range p.Customers {
+			pj.Customers = append(pj.Customers, clientRefJSON{ID: id, Name: customers[id]})
 		}
 		out = append(out, pj)
 	}
@@ -96,6 +103,9 @@ func teamPeople(path string, args []string) {
 	}
 	for _, p := range out {
 		acc := fmt.Sprintf("%d client(s)", len(p.Access))
+		if n := len(p.Customers); n > 0 {
+			acc = fmt.Sprintf("%d customer(s) and %s", n, acc)
+		}
 		if p.All {
 			acc = "all clients"
 		}
@@ -107,7 +117,13 @@ func teamPeople(path string, args []string) {
 			}
 			fmt.Printf("    %s %s %s\n", k.Type, k.Fingerprint, k.Comment)
 		}
+		if p.Problem != "" {
+			fmt.Printf("    ✗ %s\n", p.Problem)
+		}
 		if !p.All {
+			for _, c := range p.Customers {
+				fmt.Printf("    → customer %s (all its servers)\n", orNone(c.Name))
+			}
 			for _, c := range p.Access {
 				fmt.Printf("    → %s\n", orNone(c.Name))
 			}
@@ -168,13 +184,26 @@ func teamPerson(path string, args []string) {
 func teamPersonAccess(path string, args []string) {
 	args, all := popBool(args, "--all")
 	args, none := popBool(args, "--none")
-	if len(args) < 1 || (all && none) || ((all || none) && len(args) != 1) || (!all && !none && len(args) < 2) {
-		die("usage: mandos team person access <name> (--all | --none | <client>…)")
+	const use = "usage: mandos team person access <name> (--all | --none | [--customer <customer>]… [<client>…])"
+	var refs []string
+	args, refs = popValues(args, "--customer", use)
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") || (all && none) || ((all || none) && len(args)+len(refs) != 1) || (!all && !none && len(args)+len(refs) < 2) {
+		die(use)
 	}
 	name := args[0]
-	entries, err := team.Load(path)
+	file, err := team.LoadFile(path)
 	if err != nil {
 		die("%v", err)
+	}
+	entries := file.Entries
+	var customers, shown []string
+	for _, ref := range refs {
+		c := file.CustomerByRef(ref)
+		if c == nil {
+			die("the team file has no customer %q (mandos team customer list)", ref)
+		}
+		customers = append(customers, c.ID)
+		shown = append(shown, "all servers of "+c.Name)
 	}
 	var ids []string
 	for _, ref := range args[1:] {
@@ -186,6 +215,8 @@ func teamPersonAccess(path string, args []string) {
 			}
 		}
 		switch {
+		case found == nil && file.CustomerByRef(ref) != nil:
+			die("%q is a customer — for all its servers: --customer %s", ref, ref)
 		case found == nil:
 			die("the team file has no client %q", ref)
 		case found.ID == "":
@@ -195,14 +226,14 @@ func teamPersonAccess(path string, args []string) {
 		}
 		ids = append(ids, found.ID)
 	}
-	must(team.PersonAccess(path, name, all, ids))
+	must(team.PersonAccess(path, name, all, ids, customers))
 	switch {
 	case all:
 		fmt.Printf("%s may reach every agenturserver client (also ones added later).\n", name)
 	case none:
 		fmt.Printf("%s may reach no client.\n", name)
 	default:
-		fmt.Printf("%s may reach: %s\n", name, strings.Join(args[1:], ", "))
+		fmt.Printf("%s may reach: %s\n", name, strings.Join(append(shown, args[1:]...), ", "))
 	}
 	fmt.Println("Nothing changed on the servers yet — check and apply: mandos team keys apply")
 }
@@ -327,7 +358,7 @@ func buildKeysPlan(path string) *keysPlan {
 		}
 		a.Clients = append(a.Clients, e.Name)
 		for _, pe := range people {
-			if pe.Problem != "" || !pe.Allows(e.ID) {
+			if pe.Problem != "" || !pe.Allows(e) {
 				continue
 			}
 			for _, k := range keysOf[pe.Name] {

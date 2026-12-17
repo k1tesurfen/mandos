@@ -284,6 +284,10 @@ func stepName(p *prompter, d *draft) error {
 			p.say("  %q already exists — pick another name (or: mandos client edit %s)", n, n)
 			continue
 		}
+		if why, _ := client.NameConflict(n, ""); why != "" {
+			p.say("  %s — pick another name", why)
+			continue
+		}
 		d.name = n
 		return nil
 	}
@@ -765,6 +769,7 @@ func wizardAdd(name string) {
 		} else if ok {
 			die("client %q already exists — change it with: mandos client edit %s", name, name)
 		}
+		refuseTeamName(name)
 		d.name = name
 	}
 	steps := []func() error{
@@ -797,7 +802,7 @@ func clientEdit(args []string) {
 	if !interactive() {
 		die("client edit is interactive — without a terminal use: mandos client set|unset <name> <key> …")
 	}
-	name := args[0]
+	name := localName(args[0])
 	cur, err := client.GetMap(name)
 	if err != nil {
 		die("%v", err)

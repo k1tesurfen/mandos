@@ -9,10 +9,17 @@ package team
 //	  anna:
 //	    keys:
 //	      - ssh-ed25519 AAAA… anna@mac
-//	    access: all            # or a list of client ids
+//	    access: all            # or a list of client (server) ids
+//	  carla:
+//	    access:                # written only when a customer is selected
+//	      customers: [7c1e…]   # every server of these customers, also future ones
+//	      servers: [91bc…]
 //
-// Access refers to clients by id (names are renamable). `all` includes clients added
-// later. Import never reads this section.
+// Access refers to clients and customers by id (names are renamable). `all` includes
+// clients added later. The mapping form is deliberate: mandos before 0.6 reports it as a
+// problem and refuses `team keys apply` — a customer id in the plain list would look like
+// an unknown server to it, and it would REMOVE that person's keys. Import never reads
+// this section.
 
 import (
 	"fmt"
@@ -29,23 +36,17 @@ type Person struct {
 	Name   string
 	Keys   []string // public keys, one line each, as pasted (validated on write)
 	All    bool     // access to every agenturserver client, including future ones
-	Access []string // client ids (when not All)
+	Access []string // client (server) ids (when not All)
+	// Customers: customer ids (when not All) — all their servers, including future ones.
+	Customers []string
 	// Problem: why this entry can't be trusted as written (bad name, duplicate, unknown
 	// access value) — `team keys apply` refuses to run while any person has one.
 	Problem string
 }
 
-// Allows reports whether p may reach the client with this id.
-func (p Person) Allows(id string) bool {
-	if p.All {
-		return true
-	}
-	for _, a := range p.Access {
-		if a == id {
-			return true
-		}
-	}
-	return false
+// Allows reports whether p may reach this server.
+func (p Person) Allows(e Entry) bool {
+	return p.All || contains(p.Access, e.ID) || (e.Customer != "" && contains(p.Customers, e.Customer))
 }
 
 // LoadPeople reads the people section (empty when there is none).
@@ -98,20 +99,73 @@ func personFrom(name string, m *yaml.Node) Person {
 	case a.Kind == yaml.ScalarNode && a.Value == "all":
 		p.All = true
 	case a.Kind == yaml.SequenceNode:
-		for _, n := range a.Content {
-			if n.Kind != yaml.ScalarNode || n.Value == "" {
-				continue
+		p.Access = p.accessList(a)
+	case a.Kind == yaml.MappingNode:
+		eachPair(a, func(key string, v *yaml.Node) {
+			switch {
+			case key != "customers" && key != "servers":
+				p.Problem = fmt.Sprintf("access has an unknown part %q (customers or servers)", key)
+			case v.Kind == yaml.ScalarNode && v.Value == "": // nothing under it
+			case v.Kind != yaml.SequenceNode:
+				p.Problem = fmt.Sprintf("access: %s must be a list of ids", key)
+			case key == "customers":
+				p.Customers = p.accessList(v)
+			default:
+				p.Access = p.accessList(v)
 			}
-			if n.Value == "all" || n.Value == "All" {
-				p.Problem = `access lists "all" as an item — write access: all`
-				continue
-			}
-			p.Access = append(p.Access, n.Value)
-		}
+		})
 	default:
 		p.Problem = fmt.Sprintf("access must be all or a list of client ids, got %q", a.Value)
 	}
 	return p
+}
+
+func (p *Person) accessList(a *yaml.Node) []string {
+	var out []string
+	for _, n := range a.Content {
+		if n.Kind != yaml.ScalarNode || n.Value == "" {
+			continue
+		}
+		if n.Value == "all" || n.Value == "All" {
+			p.Problem = `access lists "all" as an item — write access: all`
+			continue
+		}
+		out = append(out, n.Value)
+	}
+	return out
+}
+
+// setAccess writes a person's access in its simplest form: all, the plain list of server
+// ids, or — only when a customer is selected — the mapping.
+func setAccess(m *yaml.Node, p Person) {
+	switch {
+	case p.All:
+		mapSet(m, "access", scalar("all"))
+	case len(p.Customers) == 0:
+		mapSet(m, "access", seq(p.Access))
+	default:
+		a := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		mapSet(a, "customers", seq(p.Customers))
+		if len(p.Access) > 0 {
+			mapSet(a, "servers", seq(p.Access))
+		}
+		mapSet(m, "access", a)
+	}
+}
+
+// editAccess applies fn to everyone's access lists (access: all and entries mandos can't
+// read stay as they are) and returns the names of the people fn changed.
+func editAccess(top *yaml.Node, fn func(p *Person) bool) []string {
+	var who []string
+	eachPair(mapGet(top, "people"), func(name string, m *yaml.Node) {
+		p := personFrom(name, m)
+		if p.All || p.Problem != "" || !fn(&p) {
+			return
+		}
+		setAccess(m, p)
+		who = append(who, name)
+	})
+	return who
 }
 
 // editPeople applies fn to the people mapping (created when missing).
@@ -212,20 +266,18 @@ func PersonRemoveKey(path, name, fingerprint string) error {
 	})
 }
 
-// PersonAccess replaces a person's access: all, or exactly these client ids.
-func PersonAccess(path, name string, all bool, ids []string) error {
+// PersonAccess replaces a person's access: all, or exactly these servers and customers
+// (ids).
+func PersonAccess(path, name string, all bool, ids, customers []string) error {
 	return editPeople(path, func(pn *yaml.Node) error {
 		m, err := personNode(pn, name)
 		if err != nil {
 			return err
 		}
-		if all {
-			mapSet(m, "access", scalar("all"))
-			return nil
-		}
-		ids = append([]string(nil), ids...)
-		sort.Strings(ids)
-		mapSet(m, "access", seq(ids))
+		p := Person{All: all, Access: append([]string(nil), ids...), Customers: append([]string(nil), customers...)}
+		sort.Strings(p.Access)
+		sort.Strings(p.Customers)
+		setAccess(m, p)
 		return nil
 	})
 }

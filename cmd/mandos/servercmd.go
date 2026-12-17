@@ -361,16 +361,36 @@ func cloudFolders(args []string) {
 	}
 }
 
+// customerServers: how many servers the client's customer has on this Mac.
+func customerServers(c *client.Client) int {
+	n := 1
+	if c.Customer == "" {
+		return n
+	}
+	all, err := client.All()
+	if err != nil {
+		return n
+	}
+	n = 0
+	for _, o := range all {
+		if o.Customer == c.Customer {
+			n++
+		}
+	}
+	return n
+}
+
 // cloud follow <name> <domain>: the site now lives on <domain>, whose project folder
 // exists — point the client at it (cloud_folder + domain). For a team client the team
 // file is changed (for everyone; the import would undo a local-only change), then the
 // local entry. Deliberately allowed without admin: it only ever follows a folder that
-// exists, and wpsite runs it on colleagues' machines after a backup.
+// exists, and wpsite runs it on colleagues' machines after a backup. A customer with
+// several servers is never switched: one site moving says nothing about the others.
 func cloudFollow(args []string) {
 	if len(args) != 2 {
 		die("usage: mandos cloud follow <name> <new-domain>")
 	}
-	name, domain := args[0], normDomain(args[1])
+	name, domain := localName(args[0]), normDomain(args[1])
 	if domain == "" || !domainRe.MatchString(domain) {
 		die("%q doesn't look like a domain (e.g. example.de)", args[1])
 	}
@@ -385,9 +405,13 @@ func cloudFollow(args []string) {
 	if info, err := os.Stat(filepath.Join(base, domain)); err != nil || !info.IsDir() {
 		die("there is no project folder %s under %s — nothing changed", domain, base)
 	}
+	siblings := customerServers(c)
 	if c.CloudFolder == domain && c.Domain == domain {
 		fmt.Fprintf(os.Stderr, "mandos: %s already uses the project folder %s\n", name, domain)
 		return
+	}
+	if siblings > 1 {
+		die("%s's customer has %d servers sharing one Drive folder — mandos doesn't switch it by itself; nothing changed (an admin does it on purpose: mandos team edit %s --cloud-folder %s)", name, siblings, orNone(c.TeamName), domain)
 	}
 	set := map[string]string{"cloud_folder": domain, "domain": domain}
 	where := "this Mac"
@@ -396,14 +420,17 @@ func cloudFollow(args []string) {
 		if err != nil || path == "" {
 			die("%s is a team client, but no team file is configured — nothing changed", name)
 		}
-		entries, err := team.Load(path)
+		file, err := team.LoadFile(path)
 		if err != nil {
 			die("%v — nothing changed", err)
 		}
 		teamName := ""
-		for _, e := range entries {
+		for _, e := range file.Entries {
 			if e.ID == c.ID {
 				teamName = e.Name
+				if n := len(file.ServersOf(e.Customer)); n > 1 { // a server this Mac doesn't have
+					die("%s's customer has %d servers sharing one Drive folder — mandos doesn't switch it by itself; nothing changed (an admin does it on purpose: mandos team edit %s --cloud-folder %s)", name, n, e.Name, domain)
+				}
 			}
 		}
 		if teamName == "" {

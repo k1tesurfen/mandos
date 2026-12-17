@@ -53,6 +53,8 @@ func main() {
 		cmdWP(args[1:])
 	case "mux":
 		cmdMux(args[1:])
+	case "customer":
+		cmdCustomer(args[1:])
 	case "team":
 		cmdTeam(args[1:])
 	case "cloud":
@@ -88,7 +90,7 @@ func cmdClient(args []string) {
 		helpIfFirst(args[1:], "client remove")
 	}
 	switch args[0] {
-	case "list", "find", "get", "has", "name", "setup-key", "edit", "keys", "remove-key":
+	case "list", "find", "get", "has", "name", "setup-key", "edit", "keys", "remove-key", "rename":
 		teamSync() // read with the current team data (silent, cheap, never fails)
 	}
 	if args[0] != "import" {
@@ -132,7 +134,12 @@ func cmdClient(args []string) {
 
 func clientList(args []string) {
 	args, asJSON := popBool(args, "--json")
-	_, withIDs := popBool(args, "--ids")
+	args, withIDs := popBool(args, "--ids")
+	_, servers := popBool(args, "--servers")
+	if servers && !asJSON {
+		clientListServers()
+		return
+	}
 	if withIDs && !asJSON {
 		pairs, err := client.ListIDs()
 		if err != nil {
@@ -174,12 +181,57 @@ type clientSummary struct {
 	WPRoot      string `json:"wp_root,omitempty"`
 	Domain      string `json:"domain,omitempty"`
 	CloudFolder string `json:"cloud_folder,omitempty"`
+	TeamName    string `json:"team_name,omitempty"`
+	CustomerID  string `json:"customer_id,omitempty"`
+	Customer    string `json:"customer,omitempty"` // the name shown for the customer
+}
+
+// summary is the --json view of one client; cu is its customer (nil = none).
+func summary(c client.Client, cu *client.Customer) clientSummary {
+	s := clientSummary{Name: c.Name, ID: c.ID, Origin: c.Origin, SSH: c.SSH, Port: c.Port, WPRoot: c.WPRoot,
+		Domain: c.Domain, CloudFolder: c.CloudFolder, TeamName: c.TeamName}
+	if cu != nil {
+		s.CustomerID, s.Customer = cu.ID, cu.Display()
+	}
+	return s
+}
+
+func customersByID() map[string]*client.Customer {
+	all, err := client.Customers()
+	if err != nil {
+		die("%v", err)
+	}
+	m := map[string]*client.Customer{}
+	for i := range all {
+		m[all[i].ID] = &all[i]
+	}
+	return m
+}
+
+// clientListServers: `client list --servers` — contract, parsed by wpsite. One line per
+// client: id, local name, team name, customer id, customer name shown, customer's team
+// name. Columns that don't apply are empty.
+func clientListServers() {
+	must(client.EnsureIDs())
+	all, err := client.All()
+	if err != nil {
+		die("%v", err)
+	}
+	byID := customersByID()
+	for _, c := range all {
+		cu := byID[c.Customer]
+		if cu == nil {
+			cu = &client.Customer{}
+		}
+		fmt.Println(strings.Join([]string{c.ID, c.Name, c.TeamName, cu.ID, cu.Display(), cu.TeamName}, "\t"))
+	}
 }
 
 func summaries(cs []client.Client) []clientSummary {
 	out := make([]clientSummary, 0, len(cs))
+	byID := customersByID()
 	for _, c := range cs {
-		out = append(out, clientSummary{c.Name, c.ID, c.Origin, c.SSH, c.Port, c.WPRoot, c.Domain, c.CloudFolder})
+		out = append(out, summary(c, byID[c.Customer]))
 	}
 	return out
 }
@@ -213,7 +265,7 @@ func clientGet(args []string) {
 	if len(args) < 1 {
 		die("usage: mandos client get <name> [<key>] [--json]")
 	}
-	name := args[0]
+	name := localName(args[0])
 	if len(args) >= 2 { // single field
 		v, err := client.GetField(name, args[1])
 		if err != nil {
@@ -244,6 +296,7 @@ func clientSet(args []string) {
 	if len(args) != 3 {
 		die("usage: mandos client set <name> <key> <value>")
 	}
+	args[0] = localName(args[0])
 	if err := client.Set(args[0], args[1], args[2]); err != nil {
 		die("%v", err)
 	}
@@ -281,8 +334,18 @@ func clientName(args []string) {
 }
 
 func clientRename(args []string) {
+	reset := len(args) == 2 && args[1] == "--reset"
 	if len(args) != 2 {
-		die("usage: mandos client rename <name> <new-name>")
+		die("usage: mandos client rename <name> (<new-name> | --reset)")
+	}
+	args[0] = localName(args[0])
+	if reset {
+		n, err := client.ResetName(args[0])
+		if err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("%q has the team's name %q again and follows the team's renames.\n", args[0], n)
+		return
 	}
 	if err := client.Rename(args[0], args[1]); err != nil {
 		die("%v", err)
@@ -294,6 +357,7 @@ func clientUnset(args []string) {
 	if len(args) != 2 {
 		die("usage: mandos client unset <name> <key>")
 	}
+	args[0] = localName(args[0])
 	if err := client.Unset(args[0], args[1]); err != nil {
 		die("%v", err)
 	}
@@ -358,6 +422,7 @@ func clientAdd(args []string) {
 	} else if exists {
 		die("client %q already exists", name)
 	}
+	refuseTeamName(name)
 
 	// Write the entry first (recoverable/editable even if key install later fails).
 	// ACCESS fields only: mandos is the keyholder. WordPress/maintenance settings belong
@@ -397,6 +462,7 @@ func clientRemove(args []string) {
 	if len(args) != 1 {
 		die("usage: mandos client remove <name>")
 	}
+	args[0] = localName(args[0])
 	origin, _ := client.GetField(args[0], "origin")
 	if err := client.Remove(args[0]); err != nil {
 		die("%v", err)
@@ -457,6 +523,7 @@ func clientSetupKey(args []string) {
 		setupKeyAll(identity)
 		return
 	}
+	name = localName(name)
 	target, err := client.GetField(name, "ssh")
 	if err != nil {
 		die("%v", err)
@@ -493,7 +560,7 @@ func clientHas(args []string) {
 	if len(args) != 1 {
 		die("usage: mandos client has <name>")
 	}
-	ok, err := client.Has(args[0])
+	ok, err := client.Has(localName(args[0]))
 	if err != nil {
 		die("%v", err)
 	}
@@ -532,7 +599,7 @@ func cmdSSH(args []string) {
 
 // sshClient loads a client that must have an ssh target.
 func sshClient(name string) *client.Client {
-	c, err := client.Get(name)
+	c, err := client.Get(localName(name))
 	if err != nil {
 		die("%v", err)
 	}
@@ -736,7 +803,7 @@ func cmdCloud(args []string) {
 	}
 	teamSync()
 	setupHint()
-	c, err := client.Get(args[1])
+	c, err := client.Get(localName(args[1]))
 	if err != nil {
 		die("%v", err)
 	}
@@ -1031,7 +1098,7 @@ func parseFlags(fs *flag.FlagSet, args []string, key string) {
 var helpTexts = map[string]string{
 	"client": `Usage: mandos client <subcommand> …
 
-  list [--json] [--ids]                  client names, one per line (--ids: "id<TAB>name")
+  list [--json] [--ids] [--servers]      client names, one per line (--ids: "id<TAB>name")
   find <text> [--json]                   clients matching a name, domain or ssh target
   get <name> [<key>] [--json]            all fields, or one value (empty if unset)
   set <name> <key> <value>               set one field (comment-preserving)
@@ -1039,7 +1106,7 @@ var helpTexts = map[string]string{
   add [<name>]                           add a client — on a terminal a wizard asks for
                                          everything (see: mandos client add --help)
   edit <name>                            change a client, guided (Enter keeps a value)
-  rename <name> <new-name>               change the local name (the id stays)
+  rename <name> (<new-name> | --reset)   your own name for it (--reset: the team's again)
   remove <name>                          delete a client entry (alias: rm)
   setup-key <name> [--identity <key>]    (re)install your SSH key on the client's server
   setup-key --all                        … on every server that doesn't know it yet
@@ -1053,12 +1120,39 @@ mandos holds ACCESS only: ssh, port (only if not 22), wp_root (absent = not a
 WordPress site), cloud_folder, domain. Tool settings belong in the tools' own registries.
 The registry is local (mandos config get clients). Every client has an immutable id
 (UUID); names are yours to change. origin: team marks a client linked to the team file.
+
+<name> is the local name or the team's — both always work. A customer's name works too
+when it has exactly one server; with several, mandos lists them and exits 1.
 `,
-	"client list": `Usage: mandos client list [--json] [--ids]
+	"customer": `Usage: mandos customer <subcommand>
+
+A customer groups its servers (each one a client: mandos client …) and owns one Drive
+project folder.
+
+  list [--json]                          the customers here with their servers
+  rename <customer> (<name> | --reset)   your own name for a customer, shown on this Mac
+
+Customers and their servers come from the team file; admins change them with
+mandos team customer … / mandos team add … --customer <name>.
+`,
+	"customer list": `Usage: mandos customer list [--json]
+
+Prints one customer per line with its servers. A name you chose is followed by the
+team's in brackets. A client without a customer stands for itself.
+`,
+	"customer rename": `Usage: mandos customer rename <customer> (<your name for it> | --reset)
+
+Sets the name shown for a customer on this Mac — any text ("Sparkasse Köln"). The team's
+name keeps working everywhere. --reset goes back to the team's name.
+`,
+	"client list": `Usage: mandos client list [--json] [--ids] [--servers]
 
 Prints every client name, one per line, in registry order. --ids: "id<TAB>name" per
-line (tools key their own data by the id, which survives renames). --json: a list of
-objects with the access fields (name, id, origin, ssh, port, wp_root, domain, cloud_folder).
+line (tools key their own data by the id, which survives renames). --servers: six
+tab-separated columns per line — id, name, team name, customer id, customer name (yours,
+else the team's), customer's team name; empty where it doesn't apply. --json: a list of
+objects with the access fields (name, id, origin, ssh, port, wp_root, domain,
+cloud_folder) plus team_name and customer.
 `,
 	"client name": `Usage: mandos client name <id>
 
@@ -1068,10 +1162,13 @@ Prints the local name of the client with this id; exits 1 when no client has it.
                           [--link <id>] [--as <id>=<name>] [--drop <name>] | --auto
 
 Brings the clients of the team file (mandos config get team-config) into your local
-registry. Run it any time — it matches by id, so clients you renamed stay linked:
+registry. Run it any time — it matches by id, so clients you renamed stay linked.
+The team's names work on every Mac: if the team starts using a name you gave another
+client, yours goes back to its team name (with a notice).
 
   new in the team        → added under the team's name (origin: team)
   linked, team changed   → the fields the team sets are updated (yours stay otherwise)
+  renamed in the team    → your copy follows, unless you gave it a name of your own
   you removed it before  → skipped (--include-ignored brings it back)
   no longer in the team  → asked: remove it here? (default: keep)
   name taken locally     → asked: same site (link it) or import under another name
@@ -1093,14 +1190,17 @@ and leaves name clashes, dropped clients and the mStudio question untouched (lis
 their plan action, as in --dry-run). It never asks. The GUI runs it on its own so team
 changes arrive without anyone opening the import.
 `,
-	"client rename": `Usage: mandos client rename <name> <new-name>
+	"client rename": `Usage: mandos client rename <name> (<new-name> | --reset)
 
 Changes a client's local name. Its id, fields and comments stay — tools that key their
-data by the id keep working, and a team-linked client stays linked.
+data by the id keep working, and a team-linked client stays linked. The team's name for it
+still works in every command. A name the team uses for another client or customer is
+refused. --reset: the team's name again, following the team's renames.
 `,
 	"client find": `Usage: mandos client find <text> [--json]
 
-Prints the clients whose name, domain, Drive folder or ssh target contains <text>
+Prints the clients whose name (yours or the team's), customer, domain, Drive folder or
+ssh target contains <text>
 (case-insensitive), one name per line — exact hits first. A domain may be given any
 way it's written: muster-gmbh.de, www.muster-gmbh.de, https://muster-gmbh.de/kontakt.
 Exits 1 (and prints nothing on stdout) when no client matches.
@@ -1246,6 +1346,10 @@ addresses, users, ports or WordPress paths — ask mandos.
 1. Find the client (people say domains, mandos wants the client ID):
      mandos client find muster-gmbh.de          → muster-gmbh   (exit 1: no match)
      mandos client list --json                  → every client with its access fields
+     mandos customer list                       → customers with their servers
+   A customer can have several servers (the running site, a relaunch, a Nextcloud); each
+   is a client of its own. When mandos says "… has several servers" it lists them: ask
+   the user which one, never pick one yourself.
 2. Look at it (optional):
      mandos client get muster-gmbh --json
 3. Run WP-CLI in its WordPress install (quoting is handled per argument):
@@ -1289,6 +1393,9 @@ local settings (mandos config init --admin yes).
   rename <name> <new-name>              change the team name (the id stays)
   remove <name>                         delete an entry (alias: rm)
 
+  customer list|add|rename|move|remove  customers: one Drive folder, one or more servers
+  migrate-customers [--apply]           once: give every client a customer of its own
+
   people [--json]                       who may reach which servers, with key fingerprints
   person add|add-key|remove-key|access|remove …
                                         manage people and their public keys (pasted by you)
@@ -1319,11 +1426,17 @@ admin before colleagues import — import refuses entries without an id.
 `,
 	"team add": `Usage: mandos team add <name> (--ssh <user@host> | --mstudio <app@ssh.<cluster>.project.host>)
                        (--wp-root <path> | --no-wordpress) [--port <n>] [--domain <d>] [--cloud-folder <f>]
-       mandos team add --from-local <client> [<name>]
+                       [--customer <customer> | --new-customer <customer>]
+       mandos team add --from-local <client> [<name>] [--customer <c> | --new-customer <c>]
 
 Adds a client to the team file with a new id. Agenturserver: --ssh with the shared
 account. mStudio: --mstudio with the target WITHOUT a login — every colleague's import
 puts their own mStudio login in front.
+
+--customer adds it as another server of that customer: the Drive folder is the customer's.
+Name servers neutrally (ksk-2026, not ksk-live — the role changes on the day of the
+switch). --new-customer creates the customer along with its first server. With neither, a
+customer of the same name is created (once the team file has customers).
 
 --from-local publishes one of YOUR clients under its id (an mStudio target loses your
 login prefix) and links it (origin: team), so nothing is duplicated.
@@ -1339,6 +1452,9 @@ empty value removes the field (--domain "", --port "").
 Switching the access type is one step and keeps the id: --mstudio on an agenturserver
 entry drops its ssh and port, --ssh on an mStudio entry drops its mstudio target.
 Colleagues get the new target (and port) at their next mandos client import.
+
+A Drive folder belongs to the customer: --cloud-folder changes it for the customer and all
+its servers in the same write.
 
 --dry-run prints what would change without writing; --json prints the changes as
 [{"Key","From","To"}] (for the GUI). Prints "No changes." when nothing differs.
@@ -1356,7 +1472,7 @@ here touches a server — that is mandos team keys apply.
   add <name> <public key>               add someone (name: lowercase, e.g. anna)
   add-key <name> <public key>           another key for them (a second Mac)
   remove-key <name> <SHA256:…>          drop one key (by fingerprint)
-  access <name> (--all | --none | <client>…)
+  access <name> (--all | --none | [--customer <customer>]… [<client>…])
                                         set which clients they may reach
   remove <name>                         delete them (alias: rm)
 
@@ -1377,10 +1493,11 @@ Adds another public key to a person (e.g. a second Mac).
 Removes one key from a person (fingerprints: mandos team people). The key leaves the
 servers at the next mandos team keys apply.
 `,
-	"team person access": `Usage: mandos team person access <name> (--all | --none | <client>…)
+	"team person access": `Usage: mandos team person access <name> (--all | --none | [--customer <customer>]… [<client>…])
 
 Sets which agenturserver clients the person may reach (team names or ids; replaces the
-previous list). --all also covers clients added later. mStudio sites can't be given —
+previous list). --customer: every server of that customer, also ones added later. --all
+also covers clients added later. mStudio sites can't be given —
 access there comes from the person's mStudio profile.
 `,
 	"team person remove": `Usage: mandos team person remove <name>      (alias: rm)
@@ -1419,7 +1536,7 @@ once the servers were looked at; failures are in the JSON.
 	"team set": `Usage: mandos team set <name> <key> <value>
 
 Changes one access field of a team entry: ssh, mstudio, port, wp_root, domain,
-cloud_folder. Refused if the entry would become unimportable. Colleagues get the change
+cloud_folder (for all servers of the customer). Refused if the entry would become unimportable. Colleagues get the change
 at their next mandos client import.
 `,
 	"team unset": `Usage: mandos team unset <name> <key>
@@ -1428,8 +1545,50 @@ Removes one field of a team entry. Refused if the entry would become unimportabl
 `,
 	"team rename": `Usage: mandos team rename <name> <new-name>
 
-Changes the team name. The id stays, so colleagues' clients stay linked and keep the
-local names they have.
+Changes the team name. The id stays, so colleagues' clients stay linked. The new name
+reaches everyone who hasn't chosen an own name for it.
+`,
+	"team customer": `Usage: mandos team customer <subcommand>
+
+A customer groups servers (the team file's clients) and owns the Drive project folder.
+
+  list [--json]                         customers, Drive folder, servers (for everyone)
+  add <name> [--cloud-folder <f>]       a customer without servers yet
+  rename <name> <new-name>              change its team name (the id stays)
+  move <server> <customer>              put a server into another customer
+  remove <name>                         delete a customer without servers (alias: rm)
+
+A customer may have the same name as one of its own servers, never as another's.
+`,
+	"team customer list": `Usage: mandos team customer list [--json]
+
+Prints the team file's customers with their Drive folder and servers.
+`,
+	"team customer add": `Usage: mandos team customer add <name> [--cloud-folder <folder>]
+
+Adds a customer without servers. Usually you create it with its first server instead:
+mandos team add <server> --new-customer <name> …
+`,
+	"team customer rename": `Usage: mandos team customer rename <name> <new-name>
+
+Changes the customer's team name. Its id and its servers (and their names) stay.
+`,
+	"team customer move": `Usage: mandos team customer move <server> <customer>
+
+Puts a server into another customer, whose Drive folder it takes over (backups already
+made stay where they are). People who reached it through the old customer keep their access
+to it. An old customer left without servers is removed.
+`,
+	"team customer remove": `Usage: mandos team customer remove <name>      (alias: rm)
+
+Deletes a customer. Refused while it has servers (mandos team remove <server>).
+`,
+	"team migrate-customers": `Usage: mandos team migrate-customers [--apply] [--json]
+
+Gives every client without a customer one of the same name, with its Drive folder. It
+only adds to the team file — nothing is renamed or removed — and keeps a copy of it next
+to it. Colleagues don't have to update. Shows what it would do; --apply does it. Running
+it again only looks at clients that still have no customer.
 `,
 	"team remove": `Usage: mandos team remove <name>      (alias: rm)
 
@@ -1474,7 +1633,8 @@ like the domain ("" = none); mounted false = Google Drive isn't mounted (exit 0)
 The site moved to <new-domain> and its project folder <cloud_base>/<new-domain> exists:
 sets cloud_folder and domain to it. For a team client the team file is changed — for
 everyone, so the next import doesn't undo it (no admin switch needed: it only ever
-follows a folder that exists). Exits 1 and changes nothing when the folder is missing.
+follows a folder that exists). Exits 1 and changes nothing when the folder is missing,
+or when the customer has several servers: they share one folder, so an admin decides.
 wpsite runs it when a backup shows that the site lives on a new domain.
 `,
 	"server": `Usage: mandos server <subcommand>
@@ -1583,6 +1743,8 @@ they live (server path, Google Drive project folder). Tools keep their own setti
 Usage: mandos <command> …
 
   client list [--json] [--ids]               list client names (--ids: with their ids)
+  customer list [--json]                     the customers with their servers
+  customer rename <customer> <name>          your own name for a customer
   client get <name> [<key>] [--json]         show a client (all fields, or one)
   client set <name> <key> <value>            set one field (comment-preserving)
   client unset <name> <key>                  remove one field (comment-preserving)
@@ -1602,6 +1764,7 @@ Usage: mandos <command> …
 
   team list [--ids] [--json]                 the team file's clients (import source)
   team assign-ids | add | set | unset | rename | remove   change the team file (admin)
+  team customer … | migrate-customers        customers with one or more servers (admin)
 
   ssh <name> [--] <command> [args…]          run a command on the client's server
   wp [--dry] <name> [--] <wp-cli args…>      run WP-CLI in the client's WordPress install

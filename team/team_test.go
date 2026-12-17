@@ -85,7 +85,7 @@ func TestPlan(t *testing.T) {
 		{Name: "baker", ID: "99999999-9999-4999-8999-999999999999", Fields: map[string]string{"ssh": "me@other"}},
 		{Name: "old", ID: "88888888-8888-4888-8888-888888888888", Origin: "team"},
 	}
-	p := Plan(entries, locals, []string{idD}, "", false)
+	p := Plan(File{Entries: entries}, locals, []string{idD}, "", false)
 	got := kinds(p)
 	want := map[string]Kind{"acme-shop": Update, "baker": Clash, "cafe": NeedMstudio, "dropped": Ignored, "broken": Invalid, "old": Gone}
 	for n, k := range want {
@@ -101,18 +101,18 @@ func TestPlan(t *testing.T) {
 		}
 	}
 	// With a login the mStudio site is created; with --include-ignored the tombstone too.
-	got = kinds(Plan(entries, locals, []string{idD}, "me@x.de", true))
+	got = kinds(Plan(File{Entries: entries}, locals, []string{idD}, "me@x.de", true))
 	if got["cafe"] != Create || got["dropped"] != Create {
 		t.Errorf("with login + include-ignored: %v", got)
 	}
 	// Same values but a local origin → Update (it gets linked); all equal → Unchanged.
 	// The port goes with the team's target: a local port the team doesn't have is removed.
 	withPort := []Local{{Name: "acme", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "new@acme", "wp_root": "/a", "port": "2222"}}}
-	if a := Plan(entries[:1], withPort, nil, "", false)[0]; a.Kind != Update || len(a.Changes) != 1 || a.Changes[0] != (Change{"port", "2222", ""}) {
+	if a := Plan(File{Entries: entries[:1]}, withPort, nil, "", false)[0]; a.Kind != Update || len(a.Changes) != 1 || a.Changes[0] != (Change{"port", "2222", ""}) {
 		t.Errorf("stale local port: %+v", a)
 	}
 	same := []Local{{Name: "acme", ID: idA, Origin: "team", Fields: map[string]string{"ssh": "new@acme", "wp_root": "/a"}}}
-	if k := kinds(Plan(entries[:1], same, nil, "", false))["acme"]; k != Unchanged {
+	if k := kinds(Plan(File{Entries: entries[:1]}, same, nil, "", false))["acme"]; k != Unchanged {
 		t.Errorf("identical: %q", k)
 	}
 }
