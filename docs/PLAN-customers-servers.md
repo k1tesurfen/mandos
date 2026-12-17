@@ -1,6 +1,6 @@
 # Plan: customers with several servers (mandos + wpsite)
 
-Status: **DRAFT for review** (2026-12-17). Nothing is built yet.
+Status: **DRAFT**, open choices decided 2026-12-17. Nothing is built yet.
 
 ## Why
 
@@ -131,12 +131,15 @@ Lookup order: local name → team name → customer name (decision 9).
    then check the *project* folder; it now checks the parent, which would be `100_Backup`.
    Backups and `wp-staging/` follow automatically. A `cloud_dir` override stays verbatim.
 2. **New servers** get `backup_folder` when they are registered (first `test`/`backup`),
-   using the team name from `mandos team list --ids`; local-only clients use their name.
+   but only once the shared registry says `settings.backup_layout: servers` (set by the
+   first real move, see 4). Before that they use `100_Backup` directly, as today. The
+   folder name is the team name from `mandos team list --ids`; local-only clients use their name.
 3. **Guard.** If two servers resolve to the same backup folder, every command that writes,
    syncs or prunes in the Drive refuses and names both.
 4. **`wpsite move-backups <server>|--all [--apply]`.** Dry run by default. Moves only
    timestamp folders and `wp-staging/`; anything else in `100_Backup` stays. Sets
-   `backup_folder` last. Can be re-run after an interruption. After an admin rename, the
+   `backup_folder` last. `--all` also sets `settings.backup_layout: servers` (so does the
+   first single move). Can be re-run after an interruption. After an admin rename, the
    same command renames the folder.
 5. **Protection while Drive syncs a move.** Today, a known backup missing from the Drive
    means "deleted", and sync deletes the local copy. On another Mac the registry can arrive
@@ -181,17 +184,31 @@ Lookup order: local name → team name → customer name (decision 9).
   Drive folder already known. Personal names are edited inline, original shown small.
   *Personen & Schlüssel*: tick a whole customer or single servers.
 - **wpsite.app:** servers grouped by customer, original name shown small.
+- **Migration buttons, admins only** (`admin: true`), shown until the step is done:
+  - mandos.app: "Auf Kunden umstellen" = `team migrate-customers`.
+  - wpsite.app: "Backups umziehen" = `move-backups`, for one customer or all. Available
+    after the first step (wpsite reads the admin flag with `mandos config get admin`).
+  - Two buttons because mandos knows nothing about backups. Each shows the dry run first,
+    asks to confirm that everyone has updated, copies the shared file it changes, then
+    runs and lists the result.
+  - Customer functions ("Server hinzufügen", access per customer) appear only after the
+    first step.
 
 ### Phase 4: rollout
 
-1. Release both. **Everyone updates both apps** before anything else. Until then: no new
-   team clients, no migration.
-2. Admin: back up both team files, then `mandos team migrate-customers`.
-3. Admin: `wpsite move-backups` for one customer. Check the Drive and a second Mac, then
-   `--all`.
-4. Add the first second server.
+The new versions work with the old data. Until an admin starts the migration, team file,
+Drive folders and daily work stay as they are, also next to colleagues on the old version,
+and new clients can be added as today. Only local things change earlier: replica addresses
+(at the next build) and original names next to personal ones.
 
-If someone still runs an old wpsite after step 3, it drops its local copies and writes new
+1. Release both. Everyone updates mandos and wpsite at their own pace.
+2. Admin checks with the team that **everyone** has updated (the apps cannot know this).
+3. Admin, mandos.app: "Auf Kunden umstellen".
+4. Admin, wpsite.app: "Backups umziehen" for one customer. Check the Drive and a second
+   Mac, then all.
+5. Add the first second server.
+
+If someone still runs an old wpsite after step 4, it drops its local copies and writes new
 backups into `100_Backup` directly. The Drive copies are safe, `doctor` finds the stray
 ones, and `move-backups` picks them up. With two servers, `meta.env` tells whose they are.
 
@@ -205,17 +222,12 @@ ones, and `move-backups` picks them up. With two servers, `meta.env` tells whose
   the fake ssh; the released mandos refuses `keys apply` on the new `access` form.
 - The contract tests (`cli_test.go`, wpsite's `mandos-stub`) are extended, not changed.
 
-## Please check
+## Decided on review (2026-12-17)
 
-These are my choices; everything else we agreed on in discussion.
-
-1. **All replica addresses change** at their next build: from the domain (`beispiel.test`)
-   to the server name. Alternative: only for customers with several servers, but then an
-   address changes when the second server is added.
-2. **All existing backups are moved**, so every customer has the same structure. Old and
-   new location work side by side, so moving only customers with a second server is possible.
-3. **Nextcloud gets no backups.** It is access only.
-4. **Colleagues cannot add team servers**, only admins. "Nur für dich" stays as it is.
+1. All replica addresses change to the server name at their next build.
+2. All existing backups are moved, not only those of customers with a second server.
+3. A server marked "keine WordPress-Website" has no `wp_root`: access only, no backups.
+4. Only admins add team servers. "Nur für dich" stays as it is.
 
 ## Out of scope
 
