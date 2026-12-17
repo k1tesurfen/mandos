@@ -1,6 +1,54 @@
 # Plan: customers with several servers (mandos + wpsite)
 
-Status: **DRAFT**, open choices decided 2026-12-17. Nothing is built yet.
+Status: design agreed 2026-12-17, ready to implement. Nothing is built yet. Update this line
+and tick off phases as they are done.
+
+## Start here (for the session that implements this)
+
+**Ask first, neither is answered yet:**
+
+1. Is wpsite really installed on only one Mac, also no second Mac of the user's own? The
+   rollout and the missing protection against outdated wpsite versions depend on it.
+2. Are there other mandos admins (`admin: true`)? They must update before the migration.
+
+Neither blocks building Phase 1.
+
+**Order:** Phase 1 in `~/git/wpsite`, then Phase 2 and 3, then stop. Phase 4 changes the
+real team file and the real Drive: each step only when the user says so. Same for releases
+and version bumps. Build and test against throwaway configs and folders only, never with
+`--apply` on the real ones.
+
+**Read before changing code:** both `CLAUDE.md` files, `docs/CLI-CONTRACT.md`,
+`docs/schema.md`. Update both `CLAUDE.md` files and the READMEs along with the code.
+
+**Starting state (2026-12-17):** both repos on `main`, clean. mandos 0.5.1: `make test`,
+`make vet` pass. wpsite 0.2.0: `bats test/` 618 ok (about 3 minutes); also run
+`shellcheck -x bin/wpsite lib/*.sh install.sh`. `/usr/local/bin/wpsite` runs the installed
+app, so test changes with `bin/wpsite` from the repo. `wpsite-gui/src-tauri/resources/cli`
+is a git-ignored copy of the CLI; don't edit it.
+
+**Where things are in wpsite:**
+
+| What | Where |
+|---|---|
+| Drive backup folder, availability check | `lib/common.sh`: `client_cloud_dir`, `cloud_available` |
+| Sync, push, delete, manifest | `lib/cloud.sh`: `_cloud_sync_client`, `_cloud_push_one`, `_do_delete_backup` |
+| Retention | `lib/cmd_prune.sh`: `_prune_candidates`; `lib/cmd_backup.sh`: `_backup_autoprune` |
+| Drive folder follows the domain | `lib/cmd_backup.sh`: `_backup_track_domain` |
+| WP Staging copy (keeps 1) | `lib/wpstaging.sh`: `_wpstg_cloud_dir`, `_wpstg_store` |
+| Registration, registry writes | `lib/common.sh`: `wclient_register`, `wclient_set`, `_wkey` |
+| Name → id, local folder links | `lib/common.sh`: `client_id`, `client_link` |
+| Replica address | `lib/common.sh`: `client_local_host`; `lib/cmd_build_multisite.sh`: `_ms_local_host` |
+| Container names `wp_<name>_app/_db`, project `wpsite_<name>` | build, proxy, php, lifecycle, db, inject, upgrade, status, forget, multisite (`grep -rn 'wp_\${\|wpsite_\${' lib`) |
+| Model for a dry-run migration command | `lib/cmd_migrate_ids.sh` |
+| mandos stand-in for tests | `test/fixtures/mandos-stub` (its `team list --ids` prints the name `team` for every id; extend it) |
+
+**Where things are in mandos:** `team/team.go` (`Parse`, `Plan`: never changes local names
+today), `team/write.go` (`Modify`, `Rename`, `dropAccess`), `team/people.go` (`personFrom`,
+`Allows`), `client/ids.go` (`ApplyTeam`, `Rename`), `cmd/mandos/sync.go`, `import.go`,
+`teamcmd.go`, `peoplecmd.go` (`buildKeysPlan`), `servercmd.go` (`cloudFollow`); GUI:
+`mandos-gui/src/App.tsx`, `NewTeamClient.tsx`, `ClientCompletion.tsx`, `AccessView.tsx`,
+`TeamView.tsx`.
 
 ## Why
 
