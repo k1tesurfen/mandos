@@ -47,6 +47,9 @@ is configured once with `mandos config init` (below).
   (`~/.config/mandos/clients.yml`) with ACCESS fields only (`ssh`, `port`, `wp_root`,
   `cloud_folder`, `domain`), edited comment-preservingly (like `yq -i`). Each client has
   an immutable **id** (UUID); names are local and renamable.
+- **Customers** — a customer has one or more servers (the running site, a relaunch on
+  another host, a Nextcloud) and one Drive folder. Each server is a client of its own:
+  `mandos ssh ksk-2026`. `mandos ssh ksk` works while the customer has exactly one.
 - **Team import** — the team file on Google Drive (`mandos.team.yml`) is the shared list
   everyone imports from (`mandos client import`, re-runnable, matched by id). Agenturserver
   sites carry their shared account (`ssh:`); mittwald **mStudio** sites carry only the
@@ -83,8 +86,12 @@ pinned to this key.
 From then on your connections are yours: `client add/edit/rename/remove` change only
 your `clients.yml`. Re-run `mandos client import` whenever the team file changed — it
 adds new sites, updates the fields the team sets (the port always follows the team's target), asks about sites the team dropped and
-never brings back a client you removed (`--include-ignored` does). Your name for a client
-is yours: the import never changes it, not even when the team renames the entry.
+never brings back a client you removed (`--include-ignored` does).
+
+Names: you may rename clients and customers for yourself (`mandos client rename`, `mandos
+customer rename`); the team's name keeps working in every command. A client you never
+renamed follows the team's renames. If the team starts using one of your own names for
+something else, yours goes back to the team's name, with a notice.
 
 Everything keeps itself in sync: the app whenever it starts, comes back to the front or
 you press reload next to *Kunden*; the command line before every command that reads
@@ -97,7 +104,7 @@ clashes and clients the team dropped still wait in *Vom Team importieren*.
 A team client's access fields (SSH target, port, WordPress path, domain, Drive folder)
 belong to the team file: colleagues see them read-only; admins edit them right on the
 client's page, which writes the team file (one checked `mandos team edit`) and pulls the
-change in at once. Only the name is per person, edited in the same form. Clients that
+change in at once. Only the names are per person. Clients that
 exist only on your Mac stay fully editable.
 
 See `mandos.yml.example` (local) and `mandos.team.yml.example` (team). Full schema in
@@ -116,7 +123,16 @@ mandos team add --from-local myclient    # publish one of your clients under its
 mandos team edit acme --mstudio a-x@ssh.lashorst.project.host   # several fields, one write;
                                          # switches agenturserver ↔ mStudio, keeps the id
 mandos team set|unset|rename|remove …    # every write re-checks the file didn't change
+
+mandos team migrate-customers            # once: a customer for every client (dry run; --apply)
+mandos team add ksk-2026 --customer ksk --ssh k@new.example --no-wordpress   # a second server
+mandos team customer list                # customers, Drive folders, servers
 ```
+
+Name servers neutrally (`ksk-2026`, not `ksk-live`): going live is a DNS change, nothing in
+mandos changes with it. Customers and several servers don't need an update from colleagues —
+mandos 0.5.1 shows every server as a client of its own. **Admins** must all be on the new
+version before the migration.
 
 In the GUI, *Neuer Kunde* needs only a name and the SSH login: the client is in the team
 file at once, and mandos finds the rest itself (`mandos server scan <login>`: port,
@@ -128,7 +144,7 @@ client's page.
 public key (`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Personen & Schlüssel*
 view and tick their clients — saving puts the keys on the servers right away. On the
 CLI: `mandos team person add anna "<key>"`, `mandos team person access anna --all` /
-`… acme baker`, then `mandos team keys plan` and `mandos team keys apply`. mandos logs in with YOUR key,
+`… --customer ksk acme` (all of ksk's servers, also future ones, plus acme), then `mandos team keys plan` and `mandos team keys apply`. mandos logs in with YOUR key,
 adds/removes only the keys it placed (comment `mandos:<name>`), never yours, keeps a
 backup on each server and restores it if your own login fails afterwards.
 
@@ -156,7 +172,9 @@ mandos client setup-key acme           # (re)install your SSH key on the server
 mandos client setup-key --all          # … on every server that doesn't know it yet
 mandos client keys acme                # your key there? which other keys of yours get in?
 mandos client remove-key acme id_rsa   # take one of your other keys off that server
-mandos client rename acme acme-shop    # the id (and every tool's data) stays
+mandos client rename acme acme-shop    # the id (and every tool's data) stays; undo: --reset
+mandos customer list                   # customers with their servers
+mandos customer rename ksk "Sparkasse" # your own name for a customer
 mandos client remove acme
 
 mandos client find acme.com           # client ID(s) for a domain / name / ssh target
@@ -270,8 +288,8 @@ the admins' team-file view and configuring the machine — all by shelling out t
 
 ```
 config/   local settings, client registry + team file paths
-client/   the local client registry (ids, rename, tombstones), comment-preserving edits
-team/     the team file: import planning + the admin's safe writes
+client/   the local client registry (ids, names, customers, tombstones), comment-preserving
+team/     the team file: import planning (plan.go), customers, the admin's safe writes
 remote/   multiplexed SSH + key onboarding
 drive/    Google Drive project-folder resolution + availability
 cmd/mandos/  the CLI

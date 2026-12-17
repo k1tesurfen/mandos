@@ -29,7 +29,7 @@ Downstream tools (wpsite CLI + wpsite.app) do not import mandos code — the CLI
 behavior *is* the integration API. Breaking it silently breaks them. Specifically:
 
 - Do **not** rename, remove, or change the exit-code/stdout semantics of the commands
-  listed in the contract (`client list [--ids]/has/get/set/unset/remove/setup-key/name`,
+  listed in the contract (`client list [--ids|--servers]/has/get/set/unset/remove/setup-key/name`,
   `team list --ids`, `cloud base`, `config get`, `config init`).
 - Do **not** change "empty output + exit 0" to "error + exit 1" (or vice versa) for the
   optional-value lookups (`client get <name> <key>`, `cloud base`, `config get team-config`).
@@ -85,11 +85,35 @@ login) stays pending — never extend it to decide. `client set` on the CLI stay
 (contract) — the next import corrects it anyway. wpsite ≥ 0.2.0 keys its registry
 and local folders by the id (`client list --ids`, `client get <n> id`, `team list --ids`).
 
+## Customers with several servers (`docs/PLAN-customers-servers.md`)
+
+A **customer** (team file `customers:`, local `customers:` keyed by id) groups servers — the
+entries under `clients:`, each with `customer: <id>` — and owns the Drive folder. Rules:
+
+- **Folder:** one per customer, written to the customer AND every server in ONE write
+  (`team.shareFolder`, via `Modify`); the copies are what 0.5.1 and `client get
+  cloud_folder` read. `cloud follow` refuses when the customer has several servers.
+- **Names** (`team.Plan`/`planNames`, pure): local name = `team_name` → follows the team;
+  different → personal, stays, unless the team uses it for something else. All labels of a
+  sync are applied in one write (`client.SyncTeam`) — a new name with the old `team_name`
+  would count as personal. Every command resolves names with `localName()`
+  (`client.Resolve`: local → team → customer with exactly one server, else list + exit 1);
+  use it in every new command that takes a client. Notices are kept (`.team-notices`) until
+  a terminal or the GUI's `import --auto --json` (action `notice`) shows them.
+- **Name rules on writes:** a customer shares a name only with its own servers
+  (`serverNameFree`/`customerNameFree`); `client rename`/`add` refuse foreign team names.
+- **Access:** the mapping form (`customers:`/`servers:`) is written only when a customer is
+  selected (`setAccess`) — 0.5.1 must refuse it, never misread it. Never put a customer id
+  into the plain list.
+- **0.5.1 keeps working** with a migrated file: `MANDOS_OLD_BIN=<0.5.1 binary> go test
+  ./cmd/mandos -run Released051` checks it. `team migrate-customers` only adds.
+
 ## People and keys (`mandos team person|people|keys`, GUI "Personen & Schlüssel")
 
 Admins manage who may reach which agenturserver account: the team file's `people:`
 section (package `team`, `people.go`; import never reads it) holds each person's PUBLIC
-keys — pasted by the admin, never collected from machines — and `access: all | [ids]`.
+keys — pasted by the admin, never collected from machines — and `access: all | [ids] |
+{customers, servers}`.
 The decisions are pure (`access.Sync`); `team keys apply` writes over SSH with the
 admin's key. Never weaken its rules: remove ONLY lines marked `mandos:<person>`, never
 the admin's own keys (`ownKeyBlobs`), keep every other line byte for byte, refuse when

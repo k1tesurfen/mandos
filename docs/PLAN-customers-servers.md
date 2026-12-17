@@ -175,7 +175,24 @@ Lookup order: local name → team name → customer name (decision 9).
 
 ## Phases
 
-### Phase 1: wpsite
+### Phase 1: wpsite — done (2026-12-17)
+
+**Built differently, or added** (nothing decided was changed):
+
+- The backup folder is `<name>-2` when another server, or the archive of a removed one,
+  already uses `<name>` in that project.
+- The project and container names are read from the generated compose file instead of a
+  separate record, so replicas built before this version are covered too. A new build adds a
+  piece of the id when another built site still uses the name.
+- A new client is registered (with its `backup_folder`) after the local backup and before the
+  push, so nothing reaches the Drive without a folder of its own.
+- The guard also refuses while a move is unfinished. Sync stops when a server's own folder
+  has vanished from the Drive although backups are known.
+- `--undo` also takes backups made since the move, undoes one move at a time, and is refused
+  when another server uses the old place by now.
+- Changing the Drive folder by hand for a customer with several servers: the server folders
+  in `100_Backup` must be moved along by hand.
+
 
 1. **Backup folder.** `client_cloud_dir` appends `backup_folder`. `cloud_available` must
    then check the *project* folder; it now checks the parent, which would be `100_Backup`.
@@ -208,7 +225,27 @@ Lookup order: local name → team name → customer name (decision 9).
    than one server. It prints a hint instead, and an admin changes the folder by hand.
    This also has to skip its local fallback (`client_set cloud_folder`).
 
-### Phase 2: mandos CLI
+### Phase 2: mandos CLI — done (2026-12-17)
+
+**Built differently, or added** (nothing decided was changed):
+
+- `client list --servers` (six columns) is how wpsite and the apps learn team names and
+  customers. `mandos customer list|rename` holds the personal customer names.
+- A client the team **removed** but a colleague still has makes room (`<name>-old`) when the
+  team uses its name again. Otherwise `mandos ssh ksk` would reach the old server.
+- A personal name also gives way to a new server or customer of that name, not only to a
+  rename. Same reason: the team's names work on every Mac.
+- Notices about names are kept until a terminal or the app shows them; the sync usually runs
+  without either.
+- `team customer move <server> <customer>`: needed when two existing clients turn out to be
+  one customer. People keep the access they had; an emptied customer is removed.
+- `team add` without `--customer` creates a customer of the same name once the file has
+  customers. `--new-customer` creates one under another name, in the same write.
+- The migration takes the domain as the Drive folder where none is set: that is the folder
+  such a client uses today. It warns when two clients share a folder.
+- Changing the folder with 0.5.1 changes one server only; `team customer list` reports it.
+- `cloud follow` for several servers exits 1 ("nothing changed").
+
 
 1. Parse, write and validate `customers:`, `customer:` and the new `access` form.
 2. `mandos team customer add|rename|remove|list`; `mandos team add … --customer <name>`.

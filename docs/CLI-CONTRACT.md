@@ -28,7 +28,7 @@ repo for `MANDOS_BIN` and `/usr/local/bin/mandos`).
 - **Exit codes are semantic:** `0` = success; non-zero = failure (with `has`/`available`
   using the exit code itself as the answer — see below). Do not change a command from
   "empty output + exit 0" to "error + exit 1" or vice versa.
-- **Background team sync (0.4.2):** `client list|find|get|has|name|setup-key|edit`,
+- **Background team sync (0.4.2):** `client list|find|get|has|name|rename|setup-key|edit`, `customer …`,
   `ssh`, `wp` and `cloud path|available` first apply team changes that need no
   decision (like `client import --auto`) to the local registry. It never writes to
   stdout, writes to stderr only when stderr is a terminal, never changes an exit code
@@ -50,6 +50,7 @@ Each row is a promise: the command name, its arguments, its **stdout** shape, an
 |---|---|---|---|---|
 | `client list` | — | client names, **one per line** | `0` ok | `access_clients` (who has access) |
 | `client list --ids` | — | `id<TAB>name` per line, registry order (ids minted first if missing) | `0` ok | `wclient_list`, `client_orphans`, `migrate-ids` (0.4.0) |
+| `client list --servers` | — | one line per client, **six tab-separated columns**: `id`, local name, team name, customer id, customer name shown, customer's team name. Columns that don't apply are empty (a private client has no team name and no customer) | `0` ok | wpsite `client_servers` (names, siblings, backup folders) and wpsite.app (grouping). Additive after 0.5.1 — see "Names and customers" |
 | `client name <id>` | id | the local name, single line | `0`; no client with that id → stderr + exit `1` | (wpsite: id → name) |
 | `client has <name>` | name | *(none required)* | `0` exists / `1` missing | `access_has`, `require_access` |
 | `client get <name> <key>` | name, key | the field value, single line | `0`; **field missing but client exists → empty stdout + exit `0`**; client not found → stderr + exit `1` | `client_get` (ssh, wp_root, cloud_folder) |
@@ -101,6 +102,26 @@ terminal it runs the wizard. Flags:
 --cloud-folder      --domain               --identity       --no-key
 ```
 
+### Names and customers (after 0.5.1, all additive)
+
+- **A `<name>` argument** of any command that takes a client accepts, in this order: the
+  local name, the team's name (`team_name`), a customer's name when that customer has
+  exactly one server here. A customer with several servers → the list on **stderr**, exit
+  `1` (`client has` too). A local name always wins, so everything that worked keeps its
+  meaning; only names that used to be "not found" can now be found. Output (`client list`,
+  `client list --ids`, `client name`) is always the **local** name.
+- **`client list` stays one server per line.** Customers are never listed there.
+- **New client keys**, written by the sync for team clients: `team_name` (the last team
+  name seen) and `customer` (the customer's id). `client get <name> team_name` answers
+  empty + exit 0 for a private client. The existing keys keep their meaning;
+  `cloud_folder` is the customer's Drive folder, present on every one of its servers.
+- **Local names can change by themselves:** a client nobody renamed here follows the
+  team's renames. Consumers must key their data by `id` (wpsite does).
+- **`client rename`** refuses a name the team uses for another client or customer;
+  `client rename <name> --reset` returns to the team's name.
+- A mandos without `--servers` (≤ 0.5.1) ignores the flag and prints bare names with
+  exit 0. Consumers drop lines that don't have six columns.
+
 ### `team` (0.4.0)
 
 | Command | stdout on success | Exit codes | Consumer |
@@ -108,7 +129,7 @@ terminal it runs the wizard. Flags:
 | `team list --ids` | `id<TAB>name` per line of the TEAM file (entries without id left out) | `0`; no team file configured / unreachable → `1` | wpsite `forget` (warns when the team still has the client) |
 
 All other `team` subcommands (`assign-ids`, `add`, `set`, `unset`, `rename`, `remove`,
-`list --json`) are admin tools, not consumed by wpsite.
+`customer …`, `migrate-customers`, `list --json`) and `mandos customer …` aren't consumed by wpsite.
 
 ### `cloud`
 
@@ -117,11 +138,12 @@ All other `team` subcommands (`assign-ids`, `add`, `set`, `unset`, `rename`, `re
 | `cloud base` | the Drive projects root (`cloud_base`); **may be empty** | `0` (even when empty) | `config_cloud_base`, GUI `get_setup_status` |
 | `cloud path <name>` | the client's Drive **project folder** (`<cloud_base>/<cloud_folder\|domain>`) | `0`; `1` if neither field / no cloud_base | mandos GUI (wpsite resolves its own dirs) |
 | `cloud available <name>` | `available` / `unavailable` | `0` project folder exists / `1` not | mandos GUI |
-| `cloud follow <name> <domain>` | nothing (a line on stderr) | `0` changed or already so; `1` the folder `<cloud_base>/<domain>` doesn't exist, or the team file couldn't be written — **nothing changed** | wpsite `_backup_track_domain` (site moved to a new domain) |
+| `cloud follow <name> <domain>` | nothing (a line on stderr) | `0` changed or already so; `1` the folder `<cloud_base>/<domain>` doesn't exist, the customer has several servers (they share one folder; an admin switches it), or the team file couldn't be written — **nothing changed** | wpsite `_backup_track_domain` (site moved to a new domain) |
 
 `cloud follow` (0.5.x, additive) sets `cloud_folder` and `domain` to `<domain>`; for a
 team client in the TEAM file (no admin switch needed), so the next import keeps it. On
-exit 1 the caller may fall back to `client set` (local only).
+exit 1 the caller may fall back to `client set` (local only) — but not for a customer with
+several servers (wpsite doesn't call it then).
 
 **0.2.0 (breaking, coordinated):** `cloud path` used to print `<…>/100_Backup` — wpsite's
 backup subfolder — and honoured a `cloud_dir` override and `MANDOS_CLOUD_SUBDIR`. Backups
