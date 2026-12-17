@@ -93,6 +93,20 @@ function App() {
   // The search finds customers and servers, by your name, the team's, domain or target.
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
+  // ⌘K jumps to the search from anywhere in the app (the window only gets the key while
+  // mandos is in front). Not behind the remove dialog.
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (document.querySelector(".modal-backdrop")) return;
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const shownGroups = q ? sortedGroups.filter((g) => groupMatches(g, q) || g.servers.some((c) => serverMatches(c, q))) : sortedGroups;
   // Group headings, only in "group" mode and only when both groups exist.
   const localCount = shownGroups.filter((g) => !isTeamGroup(g)).length;
@@ -993,7 +1007,7 @@ function App() {
             </div>
             {groups.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
             {clients.length > 1 && (
-              <input className="client-search" type="search" value={query} placeholder="Kunde oder Server suchen" aria-label="Kunde oder Server suchen"
+              <input ref={searchRef} className="client-search" type="search" value={query} placeholder="Kunde oder Server suchen  ⌘K" aria-label="Kunde oder Server suchen"
                 onChange={(e) => setQuery(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off"
                 onKeyDown={(e) => {
                   if (e.key === "Escape") setQuery("");

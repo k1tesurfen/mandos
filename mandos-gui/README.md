@@ -10,7 +10,7 @@ and streams its output. No logic lives in the GUI — install/build `mandos` fir
 ## What it does
 
 - **KUNDEN** — your customers with their servers (`mandos customer list --json`), each marked
-  **Team** (linked to the team file by id) or **Lokal**. The search also finds servers, the
+  **Team** (linked to the team file by id) or **Lokal**. The search (⌘K) also finds servers, the
   team's names, domains and SSH targets. A customer with one server opens that server; one
   with several has its own page: Drive folder, and per server its target, your key, website
   and who may reach it. The pencil next to a name gives it your own name (only on this Mac;
