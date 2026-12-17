@@ -227,6 +227,25 @@ func TestCustomerRename(t *testing.T) {
 	}
 }
 
+// After the migration the app lists customers: somebody's own name for a client becomes
+// their name for its new customer, once.
+func TestMigrationKeepsPersonalNames(t *testing.T) {
+	w := newWorld(t)
+	w.writeTeam(t, teamBody)
+	w.admin(t)
+	w.ok(t, "client", "list")
+	w.ok(t, "client", "rename", "baker", "unser-baecker")
+	w.ok(t, "team", "migrate-customers", "--apply")
+	if got := w.ok(t, "customer", "list"); !strings.Contains(got, "unser-baecker (baker)") {
+		t.Errorf("%q", got)
+	}
+	w.ok(t, "customer", "rename", "baker", "--reset")
+	w.ok(t, "client", "list")
+	if got := w.ok(t, "customer", "list"); !strings.HasPrefix(strings.Split(got, "\n")[1], "baker ") {
+		t.Errorf("came back after --reset: %q", got)
+	}
+}
+
 func TestTeamCustomerCommands(t *testing.T) {
 	w := newCustWorld(t)
 	w.ok(t, "team", "customer", "add", "fish", "--cloud-folder", "fish.de")

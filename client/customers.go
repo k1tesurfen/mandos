@@ -114,8 +114,21 @@ func SyncTeam(customers []Customer, labels []Label) error {
 	top := topMapping(doc, len(customers) > 0)
 	old := customersOf(top)
 	personal := map[string]string{}
+	isKnown := map[string]bool{}
 	for _, c := range old {
 		personal[c.ID] = c.Name
+		isKnown[c.ID] = true
+	}
+	// A customer seen for the first time, named like one of its servers (the migration
+	// makes these): your own name for that server was your name for the customer.
+	for _, c := range customers {
+		for i := 0; !isKnown[c.ID] && cn != nil && i+1 < len(cn.Content); i += 2 {
+			m, name := cn.Content[i+1], cn.Content[i].Value
+			if scalarOf(m, "customer") == c.ID && scalarOf(m, "team_name") == c.TeamName && name != c.TeamName &&
+				!strings.HasPrefix(name, c.TeamName+"-team") { // (that one was given by the import)
+				personal[c.ID] = name
+			}
+		}
 	}
 	want := make([]Customer, len(customers))
 	for i, c := range customers {

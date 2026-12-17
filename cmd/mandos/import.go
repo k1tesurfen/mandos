@@ -194,7 +194,12 @@ func clientImport(args []string) {
 		r.Note = joinNotes(a.Notice, r.Note)
 		results = append(results, r)
 	}
-	if *auto { // what earlier background syncs changed about names (the GUI shows it)
+	if *dry { // shown, not yet forgotten
+		for _, n := range pendingNotices() {
+			results = append(results, importResult{Action: "notice", Note: n})
+		}
+	}
+	if *auto && !*dry { // what earlier background syncs changed about names (the GUI shows it)
 		for _, n := range takeNotices() {
 			results = append(results, importResult{Action: "notice", Note: n})
 		}
