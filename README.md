@@ -138,11 +138,13 @@ In the GUI, *Neuer Kunde* needs only a name and the SSH login: the client is in 
 file at once, and mandos finds the rest itself (`mandos server scan <login>`: port,
 your key — the server password once —, the WordPress install, the live domain, the Drive
 project folder). Anything ambiguous (several sites, several folders) is asked on the
-client's page.
+client's page. *Server hinzufügen* on a customer's page does the same for another server; its
+Drive folder is the customer's. The GUI's *Team-Datei* also has the migration (*Auf Kunden
+umstellen*: preview, then run).
 
 **Personen & Schlüssel (keys for colleagues, no passwords):** colleagues send you their
 public key (`~/.ssh/id_ed25519.pub`); you paste it in the GUI's *Personen & Schlüssel*
-view and tick their clients — saving puts the keys on the servers right away. On the
+view and tick whole customers or single servers — saving puts the keys on the servers right away. On the
 CLI: `mandos team person add anna "<key>"`, `mandos team person access anna --all` /
 `… --customer ksk acme` (all of ksk's servers, also future ones, plus acme), then `mandos team keys plan` and `mandos team keys apply`. mandos logs in with YOUR key,
 adds/removes only the keys it placed (comment `mandos:<name>`), never yours, keeps a

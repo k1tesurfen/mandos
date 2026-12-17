@@ -263,7 +263,26 @@ Lookup order: local name → team name → customer name (decision 9).
 8. `docs/CLI-CONTRACT.md`, `docs/schema.md`, `help agents`, README. All additions:
    `client list` still prints one server per line, and existing keys keep their meaning.
 
-### Phase 3: apps
+### Phase 3: apps — done (2026-12-17)
+
+**Built differently, or added** (nothing decided was changed):
+
+- A customer with one server has no page of its own: clicking it opens the server, with the
+  customer's name above it. "Server hinzufügen" is in that page's "⋯" menu.
+- mandos.app, *Team-Datei*: also renames customers, moves a server to another customer and
+  removes customers without servers. "Auf Kunden umstellen" is there too.
+- After the migration *Neuer Kunde* asks for two names: the customer and its first server
+  (suggested: `<customer>-<year>`).
+- Somebody's own name for a client becomes their own name for its new customer at the
+  migration, once. Otherwise the sidebar would suddenly show the team's name.
+- A new server of a customer also gets the keys of people with access to that customer, not
+  only of those with "alle Kunden".
+- Existing access stays per server after the migration. It only becomes "whole customer" when
+  an admin ticks it; from then on 0.5.1 refuses `team keys apply` (see the table below).
+- wpsite.app groups only customers with several servers. A mandos without `--servers` gives
+  the plain list as before.
+- Checked in a browser against the real CLI, with a throwaway team file and a fake ssh.
+  Not checked: real servers, the real Drive, the built apps' own window.
 
 - **mandos.app:** the sidebar lists customers; search also finds servers and original names.
   The customer page shows its servers, each with its target, your key, WordPress and people.

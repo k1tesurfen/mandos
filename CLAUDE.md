@@ -107,6 +107,14 @@ entries under `clients:`, each with `customer: <id>` — and owns the Drive fold
   into the plain list.
 - **0.5.1 keeps working** with a migrated file: `MANDOS_OLD_BIN=<0.5.1 binary> go test
   ./cmd/mandos -run Released051` checks it. `team migrate-customers` only adds.
+- **GUI:** the sidebar is `customer list --json` (`CustomerGroup`s; App's `clientList` is
+  just their servers — a "client" in the code is one server). A customer with ONE server
+  opens that server's page; several → `CustomerPage`. Own names are edited next to the name
+  (`InlineName` → `client|customer rename`, `--reset`), team names only in *Team-Datei*.
+  "Server hinzufügen" is `NewTeamClient` with `customer` set: the Drive folder is the
+  customer's (`Completion.sharedFolder`), never asked or overwritten by the scan. "Auf Kunden
+  umstellen" (`MigrateCustomers`) is in *Team-Datei* while entries lack a customer; adding
+  servers and access per customer appear only for entries that have one.
 
 ## People and keys (`mandos team person|people|keys`, GUI "Personen & Schlüssel")
 
