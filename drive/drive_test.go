@@ -21,17 +21,13 @@ func TestMain(m *testing.M) {
 func TestProjectDirPrecedence(t *testing.T) {
 	t.Setenv("MANDOS_CLOUD_BASE", "/drive/root")
 
-	// cloud_folder wins over the domain.
+	// Only cloud_folder counts, whatever the domain.
 	if d, err := ProjectDir(&client.Client{Name: "a", CloudFolder: "acme.de", Domain: "ignored.com"}); err != nil || d != "/drive/root/acme.de" {
 		t.Errorf("cloud_folder precedence: %q, %v", d, err)
 	}
-	// domain fallback.
-	if d, err := ProjectDir(&client.Client{Name: "a", Domain: "acme.com"}); err != nil || d != "/drive/root/acme.com" {
-		t.Errorf("domain fallback: %q, %v", d, err)
-	}
-	// Neither set → error.
-	if _, err := ProjectDir(&client.Client{Name: "a"}); err == nil {
-		t.Error("no cloud_folder/domain should error")
+	// The folder is never derived from the domain.
+	if d, err := ProjectDir(&client.Client{Name: "a", Domain: "acme.com"}); err == nil {
+		t.Errorf("no cloud_folder should error, got %q", d)
 	}
 	// cloud_base unset → error.
 	t.Setenv("MANDOS_CLOUD_BASE", "")

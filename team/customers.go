@@ -418,7 +418,7 @@ func MigrateCustomers(path string, dryRun bool) (items []Migration, backup strin
 	}
 	usedBy := map[string][]string{}
 	for _, e := range before.Entries {
-		if f := e.folder(); f != "" {
+		if f := e.CloudFolder; f != "" {
 			k := strings.ToLower(f)
 			usedBy[k] = append(usedBy[k], e.Name)
 		}
@@ -432,9 +432,6 @@ func MigrateCustomers(path string, dryRun bool) (items []Migration, backup strin
 			}
 			it := Migration{Server: name, Customer: name}
 			folder := str(m, "cloud_folder")
-			if folder == "" {
-				folder = str(m, "domain")
-			}
 			it.CloudFolder = folder
 			existing := mapGet(mapGet(top, "customers"), name)
 			var id string
@@ -462,6 +459,8 @@ func MigrateCustomers(path string, dryRun bool) (items []Migration, backup strin
 				mapSet(m, "customer", scalar(id))
 				if folder != "" {
 					shareFolder(top, id, folder, name)
+				} else {
+					it.Note = "no Drive folder set — set it: mandos team edit " + name + " --cloud-folder <folder>"
 				}
 				for _, o := range usedBy[strings.ToLower(folder)] {
 					if o != name && folder != "" {
@@ -489,13 +488,6 @@ func MigrateCustomers(path string, dryRun bool) (items []Migration, backup strin
 		backup = ""
 	}
 	return items, backup, err
-}
-
-func (e Entry) folder() string {
-	if e.CloudFolder != "" {
-		return e.CloudFolder
-	}
-	return e.Domain
 }
 
 // onlyAdded makes sure the migration kept everything the file had: without the fields it

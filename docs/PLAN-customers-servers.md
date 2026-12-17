@@ -339,6 +339,11 @@ Anyone who installs wpsite later gets the new version and starts with the new st
 3. A server marked "keine WordPress-Website" has no `wp_root`: access only, no backups.
 4. Only admins add team servers. "Nur für dich" stays as it is.
 
+5. (After the rollout) The Drive folder is never worked out from a domain, in mandos or
+   wpsite: a second server runs on a staging domain, so guessing sent it nowhere. It is set
+   by hand, once per customer. This replaces "follow the live domain" above; `cloud follow`
+   stays as a command, but nothing calls it.
+
 ## Out of scope
 
 - Backups of non-WordPress servers.

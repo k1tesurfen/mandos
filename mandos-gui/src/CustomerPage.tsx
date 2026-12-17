@@ -50,6 +50,7 @@ export default function CustomerPage({ group, admin, isRunning, keys, keyChecks,
             </h2>
             <div className="hero-meta">
               <span>{group.servers.length} Server</span>
+              {!group.cloud_folder && <span className="hero-warn">Kein Drive-Ordner eingetragen</span>}
               {group.cloud_folder && (
                 <span className={folder && !folder.available && folder.base_available ? "hero-warn" : ""}>
                   Drive-Ordner {folder?.available

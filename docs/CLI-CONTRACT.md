@@ -136,14 +136,18 @@ All other `team` subcommands (`assign-ids`, `add`, `set`, `unset`, `rename`, `re
 | Command | stdout on success | Exit codes | Consumer |
 |---|---|---|---|
 | `cloud base` | the Drive projects root (`cloud_base`); **may be empty** | `0` (even when empty) | `config_cloud_base`, GUI `get_setup_status` |
-| `cloud path <name>` | the client's Drive **project folder** (`<cloud_base>/<cloud_folder\|domain>`) | `0`; `1` if neither field / no cloud_base | mandos GUI (wpsite resolves its own dirs) |
+| `cloud path <name>` | the client's Drive **project folder** (`<cloud_base>/<cloud_folder>`) | `0`; `1` if no `cloud_folder` / no cloud_base | mandos GUI (wpsite resolves its own dirs) |
 | `cloud available <name>` | `available` / `unavailable` | `0` project folder exists / `1` not | mandos GUI |
-| `cloud follow <name> <domain>` | nothing (a line on stderr) | `0` changed or already so; `1` the folder `<cloud_base>/<domain>` doesn't exist, the customer has several servers (they share one folder; an admin switches it), or the team file couldn't be written — **nothing changed** | wpsite `_backup_track_domain` (site moved to a new domain) |
+| `cloud follow <name> <domain>` | nothing (a line on stderr) | `0` changed or already so; `1` the folder `<cloud_base>/<domain>` doesn't exist, the customer has several servers (they share one folder; an admin switches it), or the team file couldn't be written — **nothing changed** | none any more (wpsite 0.2.0 called it after a domain change) |
 
 `cloud follow` (0.5.x, additive) sets `cloud_folder` and `domain` to `<domain>`; for a
 team client in the TEAM file (no admin switch needed), so the next import keeps it. On
 exit 1 the caller may fall back to `client set` (local only) — but not for a customer with
 several servers (wpsite doesn't call it then).
+
+**After 0.6.0 (behaviour change, coordinated):** `cloud path`/`cloud available` no longer
+fall back to `<cloud_base>/<domain>`: the Drive folder is only ever the one set by hand.
+wpsite doesn't derive it from a backup's domain either, and doesn't follow domain changes.
 
 **0.2.0 (breaking, coordinated):** `cloud path` used to print `<…>/100_Backup` — wpsite's
 backup subfolder — and honoured a `cloud_dir` override and `MANDOS_CLOUD_SUBDIR`. Backups

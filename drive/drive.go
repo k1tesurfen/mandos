@@ -16,16 +16,14 @@ import (
 	"mandos/config"
 )
 
-// ProjectDir resolves the client's project folder: <cloud_base>/<cloud_folder>, falling
-// back to <cloud_base>/<domain>. It errors when neither field is set, or when cloud_base
-// is unset.
+// ProjectDir resolves the client's project folder: <cloud_base>/<cloud_folder>. The
+// folder is always set by hand, never worked out from the domain: domains move between
+// servers, and a relaunch server runs on a staging one. It errors when no folder is set,
+// or when cloud_base is unset.
 func ProjectDir(c *client.Client) (string, error) {
 	folder := c.CloudFolder
 	if folder == "" {
-		folder = c.Domain
-	}
-	if folder == "" {
-		return "", fmt.Errorf("client %q has no cloud_folder or domain set", c.Name)
+		return "", fmt.Errorf("client %q has no Drive folder set (cloud_folder)", c.Name)
 	}
 	base, err := config.CloudBase()
 	if err != nil {

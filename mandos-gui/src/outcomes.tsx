@@ -135,7 +135,7 @@ export function cloudErrorOutcome(name: string, err: string): Outcome {
   const why = reason(err) || err;
   return { status: "err", context: `Cloud-Prüfung · ${name}`, title: "Der Projektordner lässt sich nicht bestimmen",
     text: /no cloud|cloud_folder|domain|base/i.test(why)
-      ? <>Für diesen Kunden ist kein Projektordner (oder keine Live-Domain) eingetragen, oder Google Drive ist in der Konfiguration nicht gesetzt. mandos meldet: <Code>{why}</Code></>
+      ? <>Für diesen Kunden ist kein Projektordner eingetragen, oder Google Drive ist in der Konfiguration nicht gesetzt. mandos meldet: <Code>{why}</Code></>
       : <>mandos meldet: <Code>{why}</Code></> };
 }
 

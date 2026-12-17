@@ -46,7 +46,7 @@ clients:
     ssh: user@host             # REQUIRED to connect
     port: "2222"               # optional — ONLY when the SSH port isn't 22
     wp_root: /abs/path         # absent = not a WordPress client (wpsite skips it)
-    domain: example.com        # optional — production domain (derives the Drive folder)
+    domain: example.com        # optional — production domain (never decides the Drive folder)
     cloud_folder: example.de   # optional — Drive project-folder NAME under cloud_base
 customers:                     # the team's customers, by id (written by the sync)
   7c1e0b2d-…:
@@ -165,10 +165,10 @@ your mStudio profile.
 
 `mandos cloud path <name>` prints the client's **project folder**:
 
-1. `<cloud_base>/<cloud_folder>`
-2. `<cloud_base>/<domain>`
+`<cloud_base>/<cloud_folder>`. The folder is always set by hand — never derived from the
+domain, which can move to another server or be a staging address.
 
-It errors if neither field is set, or `cloud_base` is unset. `mandos cloud available
+It errors if `cloud_folder` isn't set, or `cloud_base` is unset. `mandos cloud available
 <name>` exits 0 only when that folder exists. mandos **never creates** a project folder
 (it's the site's shared working folder, made by humans) and knows nothing about what
 tools keep inside it — wpsite, for example, resolves its own `100_Backup` subfolder.

@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderSuggest, ScanResult } from "./types";
 
 // A new team client's page while mandos fills in the rest (`mandos server scan`): the
 // four checks, what was entered automatically, and a question card for whatever is
-// ambiguous (several sites, no domain, several Drive folders). Every answer is one
+// ambiguous (several sites, no domain) and ALWAYS for the Drive folder. Every answer is one
 // `team edit` (App.applyCompletion) — for everyone.
 
 export type StepKey = "reach" | "login" | "wordpress" | "cloud";
@@ -24,7 +24,8 @@ export interface Completion {
   ask: "wp" | "domain" | "folder" | null; // the open question
   what?: string;          // "Neuer Server" | "Neuer Kunde" (the result card's context)
   sharedFolder?: string;  // another server of a customer: the customer's Drive folder, not up for question
-  folders?: FolderSuggest; // the Drive folders for the (chosen) domain
+  folders?: FolderSuggest; // Drive folders that may fit — suggestions only, a person always picks
+  folderSet?: boolean;     // the folder question is answered
 }
 
 export const STEP_LABELS: Record<StepKey, string> = {
@@ -42,13 +43,7 @@ export const freshSteps = (): Record<StepKey, Step> => ({
 const p = (port: string) => port || "22";
 
 // The checklist after the scan, in words.
-export function judgeSteps(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest, sharedFolder?: string): Record<StepKey, Step> {
-  const r = judge(s, explicitPort, folders);
-  if (sharedFolder) r.cloud = { state: "ok", text: `„${sharedFolder}“ – der Ordner des Kunden` };
-  return r;
-}
-
-function judge(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): Record<StepKey, Step> {
+export function judgeSteps(s: ScanResult, explicitPort: boolean): Omit<Record<StepKey, Step>, "cloud"> {
   const st = freshSteps();
   if (s.reach !== "ok") {
     st.reach = { state: "err", text: explicitPort
@@ -56,7 +51,6 @@ function judge(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): R
       : "Weder Port 22 noch 2222 oder 222 antworten. Stimmt der Servername?" };
     st.login = { state: "wait", text: "übersprungen" };
     st.wordpress = { state: "wait", text: "übersprungen" };
-    st.cloud = { state: "wait", text: "übersprungen" };
     return st;
   }
   st.reach = { state: "ok", text: s.port && !explicitPort ? `Port 22 ist zu, Port ${s.port} antwortet – eingetragen.` : `Port ${p(s.port)}` };
@@ -72,7 +66,6 @@ function judge(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): R
   st.login = login[s.login];
   if (!s.searched) {
     st.wordpress = { state: "wait", text: "übersprungen – ohne Anmeldung kann mandos nicht suchen" };
-    st.cloud = { state: "wait", text: "braucht die Live-Domain" };
     return st;
   }
   const copies = s.wordpress.filter((w) => w.copy).length;
@@ -82,17 +75,19 @@ function judge(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): R
     : s.wordpress.length === 0 ? { state: "warn", text: "Keine WordPress-Installation gefunden." }
     : s.pick >= 0 ? { state: "ok", text: `1 Seite: ${s.wordpress[s.pick].domain || s.wordpress[s.pick].root}${copies ? ` (${copies === 1 ? "eine Kopie" : `${copies} Kopien`} ignoriert)` : ""}` }
     : { state: "warn", text: real === 0 ? "Nur Kopien gefunden – bitte wählen." : `${real} Seiten gefunden – bitte wählen.` };
-  st.cloud = folderStep(folders ?? s.cloud ?? undefined);
   return st;
 }
 
 export function folderStep(f?: FolderSuggest): Step {
-  if (!f || !f.domain) return { state: "wait", text: "braucht die Live-Domain" };
-  if (!f.base) return { state: "warn", text: "Kein Google-Drive-Ordner eingestellt (Einstellungen) – nicht geprüft." };
-  if (!f.mounted) return { state: "warn", text: "Google Drive ist nicht eingehängt – nicht geprüft." };
-  if (f.exact) return { state: "ok", text: `„${f.exact}“ ist in Google Drive vorhanden – eingetragen.` };
-  if (f.matches.length) return { state: "warn", text: `Kein Ordner heißt „${f.domain}“, aber ${f.matches.length} ähnliche – bitte wählen.` };
-  return { state: "err", text: `In Google Drive gibt es keinen Ordner für „${f.domain}“.` };
+  if (f && !f.base) return { state: "warn", text: "Kein Google-Drive-Ordner eingestellt (Einstellungen) – bitte Namen eintragen." };
+  if (f && !f.mounted) return { state: "warn", text: "Google Drive ist nicht eingehängt – bitte Namen eintragen." };
+  return { state: "warn", text: "bitte wählen" };
+}
+
+// The folders to choose from: those that resemble the domain first in the question.
+export async function suggestFolders(domain: string): Promise<FolderSuggest | undefined> {
+  try { return await invoke<FolderSuggest>("run_json", { args: ["cloud", "folders", ...(domain ? ["--match", domain] : []), "--json"] }); }
+  catch { return undefined; }
 }
 
 const ICON: Record<StepState, string> = { wait: "", run: "", ok: "✓", warn: "!", err: "✕" };
@@ -111,28 +106,20 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
   const [wp, setWp] = useState<string>(""); // index | "none" | "manual"
   const [path, setPath] = useState("");
   const [domain, setDomain] = useState("");
-  const [folder, setFolder] = useState<string>(""); // name | "@manual"
-  const [folderName, setFolderName] = useState("");
   const busy = isRunning || c.phase === "scanning";
 
-  // The folders for a domain: one write with the folder when one is named exactly like it.
-  const folderFor = async (dom: string): Promise<FolderSuggest | undefined> => {
-    if (!dom) return undefined;
-    try { return await invoke<FolderSuggest>("run_json", { args: ["cloud", "folders", "--match", dom, "--json"] }); }
-    catch { return undefined; }
-  };
+  // What is asked next: the Drive folder, unless it's the customer's or already chosen.
+  const next: Completion["ask"] = c.sharedFolder || c.folderSet ? null : "folder";
+  const later = () => onApply({}, { ask: c.ask === "folder" ? null : next }, "");
   const withDomain = async (set: Record<string, string>, dom: string, said: string, base = c.steps) => {
-    if (c.sharedFolder) { await onApply(set, { ask: null, steps: base }, said); return; }
-    const f = await folderFor(dom);
-    if (f?.exact) set.cloud_folder = f.exact;
-    const asks = !!(f && f.mounted && !f.exact);
-    const steps = { ...base, cloud: folderStep(f) };
-    await onApply(set, { folders: f, ask: asks ? "folder" : null, steps }, f?.exact ? `${said} · Drive-Ordner „${f.exact}“ ✓` : said);
+    if (!next) { await onApply(set, { ask: null, steps: base }, said); return; }
+    const f = await suggestFolders(dom);
+    await onApply(set, { folders: f, ask: next, steps: { ...base, cloud: folderStep(f) } }, said);
   };
 
   const applyWP = async () => {
     if (!s) return;
-    if (wp === "none") { await onApply({}, { ask: null }, "Keine WordPress-Seite – so bleibt es."); return; }
+    if (wp === "none") { await onApply({}, { ask: next }, "Keine WordPress-Seite – so bleibt es."); return; }
     if (wp === "manual") {
       const root = path.trim().replace(/\/+$/, "") || "/";
       const dom = domain.trim().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase();
@@ -154,11 +141,8 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
     if (!dom) return;
     await withDomain({ domain: dom }, dom, `Live-Domain ${dom} eingetragen`);
   };
-  const applyFolder = async () => {
-    const name = folder === "@manual" ? folderName.trim() : folder;
-    if (!name) { await onApply({}, { ask: null }, "Ohne Projektordner gelassen."); return; }
-    await onApply({ cloud_folder: name }, { ask: null, steps: { ...c.steps, cloud: { state: "ok", text: `„${name}“ eingetragen.` } } }, `Drive-Ordner „${name}“ eingetragen`);
-  };
+  const applyFolder = (name: string) =>
+    onApply({ cloud_folder: name }, { ask: null, folderSet: true, steps: { ...c.steps, cloud: { state: "ok", text: `„${name}“ eingetragen.` } } }, `Drive-Ordner „${name}“ eingetragen`);
 
   const domainOk = /^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/i.test(domain.trim().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, ""));
   const failed = s && (s.reach !== "ok" || !s.searched);
@@ -191,7 +175,7 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
         <>
           <p className="form-hint">
             {s!.reach !== "ok"
-              ? "Der Kunde ist trotzdem angelegt – nur ohne WordPress-Verzeichnis, Domain und Ordner. Stimmt der Zugang, probier es noch einmal; sonst korrigier ihn unter „Bearbeiten“."
+              ? "Der Kunde ist trotzdem angelegt – nur ohne WordPress-Verzeichnis und Domain. Stimmt der Zugang, probier es noch einmal; sonst korrigier ihn unter „Bearbeiten“."
               : s!.login === "mstudio"
               ? "Trag deinen Schlüssel in deinem mStudio-Profil ein und probier es dann noch einmal – oder füll die Felder unter „Bearbeiten“ selbst aus."
               : "Ohne Anmeldung kann mandos nicht nach WordPress suchen. Probier es noch einmal (der Passwort-Dialog erscheint dann wieder) – oder füll die Felder unter „Bearbeiten“ selbst aus."}
@@ -237,7 +221,7 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
           )}
           <div className="detail-actions">
             <button className="btn-primary" onClick={applyWP} disabled={busy || wp === "" || (wp === "manual" && !path.trim().startsWith("/"))}>Übernehmen</button>
-            <button className="btn-ghost" onClick={() => onApply({}, { ask: null }, "")} disabled={busy}>Später</button>
+            <button className="btn-ghost" onClick={later} disabled={busy}>Später</button>
           </div>
         </div>
       )}
@@ -248,36 +232,54 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
           <input className="field-input mono" value={domain} placeholder="kunde.de" onChange={(e) => setDomain(e.target.value)} />
           <div className="detail-actions">
             <button className="btn-primary" onClick={applyDomain} disabled={busy || !domainOk}>Übernehmen</button>
-            <button className="btn-ghost" onClick={() => onApply({}, { ask: null }, "")} disabled={busy}>Später</button>
+            <button className="btn-ghost" onClick={later} disabled={busy}>Später</button>
           </div>
         </div>
       )}
 
-      {c.phase === "review" && c.ask === "folder" && c.folders && (
-        <div className="scan-ask">
-          <div className="scan-q">
-            {c.folders.matches.length
-              ? <>Kein Ordner heißt genau „{c.folders.domain}“. Welcher ist der Projektordner?</>
-              : <>In Google Drive gibt es keinen Ordner, der zu „{c.folders.domain}“ passt.</>}
-          </div>
-          {c.folders.matches.map((m) => (
-            <label key={m} className={`choice ${folder === m ? "sel" : ""}`}>
-              <input type="radio" checked={folder === m} onChange={() => setFolder(m)} />
-              <div><div className="choice-t mono">{m}</div></div><span />
-            </label>
-          ))}
-          <label className={`choice ${folder === "@manual" ? "sel" : ""}`}>
-            <input type="radio" checked={folder === "@manual"} onChange={() => setFolder("@manual")} />
-            <div><div className="choice-t">Name selbst eintragen</div>
-              {folder === "@manual" && <input className="field-input mono" value={folderName} placeholder="genau wie in Google Drive" onChange={(e) => setFolderName(e.target.value)} />}
-            </div><span />
-          </label>
-          <div className="detail-actions">
-            <button className="btn-primary" onClick={applyFolder} disabled={busy || !folder || (folder === "@manual" && !folderName.trim())}>Übernehmen</button>
-            <button className="btn-ghost" onClick={() => onApply({}, { ask: null }, "")} disabled={busy}>Später</button>
-          </div>
-        </div>
-      )}
+      {c.phase === "review" && c.ask === "folder" && <FolderQuestion folders={c.folders} busy={busy} onPick={applyFolder} onLater={later} />}
+    </div>
+  );
+}
+
+const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+// Which Drive folder is the customer's? Always a person's choice: folders that resemble
+// the domain are only listed first, the search covers all of them.
+function FolderQuestion({ folders, busy, onPick, onLater }: { folders?: FolderSuggest; busy: boolean; onPick: (name: string) => void; onLater: () => void }) {
+  const [all, setAll] = useState<string[]>([]);
+  const [q, setQ] = useState("");
+  const [folder, setFolder] = useState(""); // name | "@manual"
+  const [manual, setManual] = useState("");
+  useEffect(() => { suggestFolders("").then((f) => setAll(f?.matches || [])); }, []);
+  const close = folders?.domain ? folders.matches : [];
+  const hits = norm(q) ? all.filter((f) => norm(f).includes(norm(q))) : close;
+  const shown = hits.slice(0, 10);
+  if (folder && folder !== "@manual" && !shown.includes(folder)) shown.unshift(folder);
+  const name = folder === "@manual" ? manual.trim() : folder;
+  return (
+    <div className="scan-ask">
+      <div className="scan-q">Welcher Ordner in Google Drive gehört zu diesem Kunden?</div>
+      <p className="form-hint">Dort liegen auch die Backups. Der Ordner bleibt, auch wenn sich die Domain ändert.</p>
+      {all.length > 0 && <input className="field-input" value={q} placeholder={`${all.length} Ordner durchsuchen`} aria-label="Ordner suchen" spellCheck={false} onChange={(e) => setQ(e.target.value)} />}
+      {shown.map((m) => (
+        <label key={m} className={`choice ${folder === m ? "sel" : ""}`}>
+          <input type="radio" checked={folder === m} onChange={() => setFolder(m)} />
+          <div><div className="choice-t mono">{m}</div></div><span />
+        </label>
+      ))}
+      {hits.length > 10 && <p className="form-hint">{hits.length - 10} weitere – genauer suchen.</p>}
+      {norm(q) !== "" && hits.length === 0 && <p className="form-hint">Kein Ordner passt zu „{q}“.</p>}
+      <label className={`choice ${folder === "@manual" ? "sel" : ""}`}>
+        <input type="radio" checked={folder === "@manual"} onChange={() => setFolder("@manual")} />
+        <div><div className="choice-t">Name selbst eintragen</div>
+          {folder === "@manual" && <input className="field-input mono" value={manual} placeholder="genau wie in Google Drive" onChange={(e) => setManual(e.target.value)} />}
+        </div><span />
+      </label>
+      <div className="detail-actions">
+        <button className="btn-primary" onClick={() => onPick(name)} disabled={busy || !name}>Übernehmen</button>
+        <button className="btn-ghost" onClick={onLater} disabled={busy}>Später</button>
+      </div>
     </div>
   );
 }

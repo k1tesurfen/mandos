@@ -5,7 +5,8 @@ import KeyPicker, { KeyLine, suggestedKey } from "./KeyPicker";
 
 // NEUER KUNDE (admins only): name + SSH login is all it takes. The client goes into the
 // team file at once (App.addTeamClient), its page opens, and mandos fills in the rest
-// there in the background (`mandos server scan`: key, WordPress, domain, Drive folder).
+// there in the background (`mandos server scan`: key, WordPress, domain); the Drive folder
+// is asked there.
 // With `customer` it adds ANOTHER server to that customer ("Server hinzufügen"): same
 // flow, but the Drive folder is already known. Once the team file has customers, a new
 // customer is created along with its first server, which gets a neutral name of its own.
@@ -101,7 +102,7 @@ export default function NewTeamClient({ customer, isRunning, mstudioUser, onAdd,
         ) : (
         <p className="form-hint">
           Name und SSH-Zugang genügen. Der Kunde steht sofort in der Team-Datei (bei den anderen, sobald sie mandos öffnen),
-          seine Seite öffnet sich, und mandos sucht dort WordPress-Verzeichnis, Live-Domain und Drive-Ordner selbst heraus.
+          seine Seite öffnet sich, und mandos sucht dort WordPress-Verzeichnis und Live-Domain selbst heraus. Den Drive-Ordner wählst du dort aus.
           {" "}Nur einen SSH-Zugang für dich selbst? <button className="link-btn" onClick={goLocal} disabled={isRunning}>Neuer Zugang (nur für dich)</button>
         </p>
         )}

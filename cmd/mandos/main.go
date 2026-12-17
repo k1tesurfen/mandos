@@ -1237,7 +1237,7 @@ With flags (scripts, the GUI) nothing is asked:
   --no-wordpress          not a WordPress site (no wp_root) — one of the two is required
   --port <n>              SSH port, only if it isn't 22
   --cloud-folder <name>   project-folder NAME under cloud_base (portable)
-  --domain <domain>       production domain (fallback for the Drive folder)
+  --domain <domain>       production domain
   --identity <key>        SSH private key to install (default: your usual key)
   --no-key                only write the entry; install the key later with setup-key
 
@@ -1598,7 +1598,7 @@ to remove their copy; nobody loses anything silently.
 	"cloud": `Usage: mandos cloud <subcommand>
 
   base                 the Drive projects root (cloud_base); empty when unset
-  path <name>          the client's project folder: <cloud_base>/<cloud_folder|domain>
+  path <name>          the client's project folder: <cloud_base>/<cloud_folder>
   available <name>     exit 0 if that folder exists (Drive mounted), else 1
   folders [--match <domain>] [--json]
                        the project folders on the Drive (those that fit a domain)
@@ -1613,8 +1613,9 @@ Prints the Drive projects root (cloud_base). Empty line + exit 0 when it isn't s
 `,
 	"cloud path": `Usage: mandos cloud path <name>
 
-Prints the client's project folder: <cloud_base>/<cloud_folder>, else
-<cloud_base>/<domain>. Exits 1 if neither is set or cloud_base is unset.
+Prints the client's project folder: <cloud_base>/<cloud_folder>. The
+folder is always set by hand, never derived from the domain. Exits 1 if it isn't set or
+cloud_base is unset.
 `,
 	"cloud available": `Usage: mandos cloud available <name>
 

@@ -70,12 +70,13 @@ add --no-wordpress`, import, open the page), then `ClientCompletion` fills in th
 from `mandos server scan --json` (reachable — port 22, else 2222/222 —, the admin's key
 installed once via the askpass dialog, `remote.FindWordPress`, domain from the home URL,
 Drive folders): unambiguous answers go straight into the team file (`team edit`), the
-rest is a question card; finally keys for `access: all` people. Found values are ALWAYS
-written — `domain` and `cloud_folder` even when the folder is named like the domain
-(user decision 2026-12-14: a saved folder survives domain changes; the client page shows
-for every client whether its folder exists in Drive). "Neuer Zugang · nur für dich" is
+rest is a question card; finally keys for `access: all` people. **The Drive folder is never
+worked out from a domain (user decision 2026-12-17, replaces the one of 2026-12-14):** the
+scan only suggests folders, a person picks (`FolderQuestion`, also when the scan failed);
+unset = no project folder anywhere (`drive.ProjectDir`, wpsite), and the client page says
+so. "Neuer Zugang · nur für dich" is
 the LOCAL `client add` (never the team file). `mandos cloud follow <name> <domain>`
-(wpsite after a backup that shows a new domain whose folder exists) changes a team
+(no caller any more; kept for the contract) changes a team
 client in the TEAM file, without the admin switch — a local `client set` would be undone
 by the next import. The GUI runs `client import --auto` on start/focus/after team
 edits, and the CLI runs the same before reading commands (`cmd/mandos/sync.go`:
@@ -112,7 +113,7 @@ entries under `clients:`, each with `customer: <id>` — and owns the Drive fold
   opens that server's page; several → `CustomerPage`. Own names are edited next to the name
   (`InlineName` → `client|customer rename`, `--reset`), team names only in *Team-Datei*.
   "Server hinzufügen" is `NewTeamClient` with `customer` set: the Drive folder is the
-  customer's (`Completion.sharedFolder`), never asked or overwritten by the scan. "Auf Kunden
+  customer's (`Completion.sharedFolder`), asked only when the customer has none yet. "Auf Kunden
   umstellen" (`MigrateCustomers`) is in *Team-Datei* while entries lack a customer; adding
   servers and access per customer appear only for entries that have one.
 

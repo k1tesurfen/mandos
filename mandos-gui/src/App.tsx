@@ -8,10 +8,10 @@ import ImportView from "./ImportView";
 import TeamView from "./TeamView";
 import AccessView, { Plan, applyOutcome } from "./AccessView";
 import NewTeamClient, { NewTeamClientArgs } from "./NewTeamClient";
-import ClientCompletion, { Completion, StepKey, freshSteps, judgeSteps } from "./ClientCompletion";
+import ClientCompletion, { Completion, StepKey, folderStep, freshSteps, judgeSteps, suggestFolders, Step } from "./ClientCompletion";
 import CustomerPage from "./CustomerPage";
 import InlineName from "./InlineName";
-import { ClientSummary, ConfigInfo, Change, CustomerGroup, ImportRow, KeyCheck, KeyList, NAME_RE, PersonAccess, ScanResult, TeamEntry, groupKey, groupMatches, isMstudio, needsKeyChoice, reaches, serverMatches } from "./types";
+import { ClientSummary, ConfigInfo, Change, CustomerGroup, FolderSuggest, ImportRow, KeyCheck, KeyList, NAME_RE, PersonAccess, ScanResult, TeamEntry, groupKey, groupMatches, isMstudio, needsKeyChoice, reaches, serverMatches } from "./types";
 import KeyPicker, { KeyLine, suggestedKey } from "./KeyPicker";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
@@ -45,7 +45,7 @@ const FIELDS: FieldDef[] = [
   { key: "wp_root", label: "WordPress-Verzeichnis", placeholder: "/var/www/html", addFlag: "wp-root",
     hint: "Absoluter Pfad zur WordPress-Installation auf dem Server. Leer = keine WordPress-Seite." },
   { key: "domain", label: "Live-Domain", placeholder: "beispiel.de", addFlag: "domain",
-    hint: "Die Live-Domain der Website – wird für die Cloud-Zuordnung genutzt." },
+    hint: "Die Live-Domain der Website. Der Drive-Ordner hängt nicht davon ab." },
   { key: "cloud_folder", label: "Cloud-Projektordner", placeholder: "beispiel.de", addFlag: "cloud-folder",
     hint: "Name des Projektordners in Google Drive (portabel – bevorzugt gegenüber dem festen Pfad)." },
 ];
@@ -369,7 +369,7 @@ function App() {
         const folder = c.path.split("/").pop() || c.path;
         setCloudState({ kind: c.available ? "ok" : c.base_available ? "missing" : "unmounted", folder });
       })
-      .catch(() => { if (!stale) setCloudState(null); }); // no folder/domain set, no cloud base: nothing to say
+      .catch(() => { if (!stale) setCloudState(null); }); // no folder set or no cloud base
     return () => { stale = true; };
   }, [selected, view, isRunning, syncTick]);
   useEffect(() => { setCloudState(null); }, [selected]);
@@ -681,8 +681,8 @@ function App() {
     setSelected(local.name);
     setView("client");
     // Fill in the rest: the scan installs the admin's key (it needs it to search) and
-    // finds WordPress, domain and Drive folder; unambiguous answers go straight into
-    // the team file, the rest is asked on the client's page.
+    // finds WordPress and domain; unambiguous answers go straight into the team file,
+    // the rest and the Drive folder are asked on the client's page.
     await scanClient({ client: local.name, teamName, scanTarget: a.scanTarget, port: a.port,
       phase: "scanning", steps: freshSteps(), auto: [], fresh: [], ask: null, what, sharedFolder: a.customer ? a.customer.cloud_folder : undefined });
     try { // whoever may reach every client, or every server of this customer, gets a key there
@@ -734,14 +734,20 @@ function App() {
   const scanClient = async (base: Completion) => {
     const context = `${base.what || "Neuer Kunde"} · ${base.client}`;
     let c: Completion = { ...base, phase: "scanning", steps: freshSteps(), scan: undefined, auto: [], fresh: [], ask: null, folders: undefined };
+    // The Drive folder is always chosen by a person, never taken from the domain.
+    const noFolder = !base.sharedFolder && !base.folderSet;
+    const cloudStep = (f?: FolderSuggest): Step => base.sharedFolder ? { state: "ok", text: `„${base.sharedFolder}“ – der Ordner des Kunden` }
+      : base.folderSet ? { state: "ok", text: "eingetragen" } : folderStep(f);
     if (!base.scanTarget) { // mStudio without the admin's own login
-      setCompletion({ ...c, phase: "review", steps: { ...freshSteps(), reach: { state: "wait", text: "nicht untersucht – kein mStudio-Login eingetragen" } } });
+      const f = base.sharedFolder ? undefined : await suggestFolders("");
+      setCompletion({ ...c, phase: "review", folders: f, ask: noFolder ? "folder" : null, steps: { ...freshSteps(),
+        reach: { state: "wait", text: "nicht untersucht – kein mStudio-Login eingetragen" }, cloud: cloudStep(f) } });
       return;
     }
     setIsRunning(true);
     setCompletion(c);
     setResult(runningOutcome(context, "mandos untersucht den Server …",
-      "WordPress-Verzeichnis, Live-Domain und Drive-Ordner. Fehlt dein Schlüssel dort noch, fragt gleich ein Dialog nach dem Server-Passwort."));
+      "WordPress-Verzeichnis und Live-Domain. Fehlt dein Schlüssel dort noch, fragt gleich ein Dialog nach dem Server-Passwort."));
     const order: StepKey[] = ["reach", "login", "wordpress", "cloud"];
     const un = await listen<string>("mandos-progress", (e) => {
       const m = e.payload.match(/^scan: (reach|login|wordpress|cloud) /);
@@ -762,7 +768,8 @@ function App() {
     } catch (err: any) {
       un();
       log(`[Fehler] ${err}\n`);
-      setCompletion({ ...c, phase: "review", steps: { ...freshSteps(), reach: { state: "err", text: String(err) } } });
+      const f = noFolder ? await suggestFolders("") : undefined;
+      setCompletion({ ...c, phase: "review", folders: f, ask: noFolder ? "folder" : null, steps: { ...freshSteps(), reach: { state: "err", text: String(err) }, cloud: cloudStep(f) } });
       setResult(syncErrorOutcome(context, "Die Server-Untersuchung lief nicht", err));
       setIsRunning(false);
       return;
@@ -778,12 +785,9 @@ function App() {
       auto.push(`WordPress ${w.root}`);
       if (w.domain) { set.domain = w.domain; auto.push(`Live-Domain ${w.domain}`); } else ask = "domain";
     } else if (s.searched) ask = "wp";
-    // Another server of a customer: the Drive folder is the customer's, never the one
-    // that fits this server's domain.
-    const f = base.sharedFolder ? undefined : s.cloud || undefined;
-    if (f?.exact) { set.cloud_folder = f.exact; auto.push(`Drive-Ordner „${f.exact}“ ✓`); }
-    else if (!ask && f && f.mounted && f.domain) ask = "folder";
-    c = { ...c, phase: "review", scan: s, steps: judgeSteps(s, /:\d+$/.test(base.scanTarget), undefined, base.sharedFolder), ask, folders: f, auto, fresh: Object.keys(set) };
+    const f = noFolder ? s.cloud || await suggestFolders("") : undefined;
+    if (!ask && noFolder) ask = "folder";
+    c = { ...c, phase: "review", scan: s, steps: { ...judgeSteps(s, /:\d+$/.test(base.scanTarget)), cloud: cloudStep(f) }, ask, folders: f, auto, fresh: Object.keys(set) };
     try {
       if (Object.keys(set).length) {
         await teamEdit(base.teamName, set);
@@ -823,29 +827,6 @@ function App() {
     } catch (err: any) {
       log(`[Fehler] ${err}\n`);
       setResult(syncErrorOutcome(context, "Nicht gespeichert", err));
-    } finally {
-      setIsRunning(false);
-    }
-  };
-
-  // A folder found only through the live domain: write its name down (team clients:
-  // in the team file, for everyone), so a later domain change can't lose it.
-  const adoptFolder = async (folder: string) => {
-    if (!selected || isRunning) return;
-    const context = `Kundendaten · ${selected}`;
-    setIsRunning(true);
-    try {
-      if (isTeamClient && teamEntry) {
-        await teamEdit(teamEntry.name, { cloud_folder: folder });
-        await pullTeam();
-      } else {
-        log(`\n${await invoke<string>("save_client", { name: selected, changes: { cloud_folder: folder } })}\n`);
-        await loadClientFields(selected);
-      }
-      setResult({ status: "ok", context, title: `Drive-Ordner „${folder}“ eingetragen`, text: isTeamClient ? "In der Team-Datei – für alle." : undefined });
-    } catch (err: any) {
-      log(`[Fehler] ${err}\n`);
-      setResult(syncErrorOutcome(context, "Nicht eingetragen", err));
     } finally {
       setIsRunning(false);
     }
@@ -896,17 +877,12 @@ function App() {
   };
   const cloudNote = (): FactNote | undefined => {
     if (scanningHere && !orig.cloud_folder) return { tone: "busy", text: "wird gesucht …" };
-    if (!cloudState) return undefined; // nothing set to look for, or no Drive configured
     const canWrite = !isTeamClient || (adminEditsTeam && !!teamEntry);
-    if (orig.cloud_folder) {
-      return cloudState.kind === "ok" ? { tone: "ok", text: "✓ in Google Drive vorhanden" }
-        : cloudState.kind === "missing" ? { tone: "err", text: "✕ in Google Drive nicht gefunden (umbenannt?)" }
-        : { tone: "muted", text: "nicht geprüft – Google Drive ist nicht eingehängt" };
-    }
-    return cloudState.kind === "ok"
-      ? { tone: "warn", text: `nicht eingetragen – der Ordner „${cloudState.folder}“ wird nur über die Live-Domain gefunden`,
-          action: canWrite ? { label: "Eintragen", onClick: () => adoptFolder(cloudState.folder) } : undefined }
-      : cloudState.kind === "missing" ? { tone: "err", text: `nicht eingetragen, und in Google Drive heißt keiner „${cloudState.folder}“` }
+    if (!orig.cloud_folder) return { tone: "warn", text: "nicht eingetragen – ohne Ordner keine Backups in Google Drive",
+      action: canWrite ? { label: "Eintragen", onClick: () => setEditing(true) } : undefined };
+    if (!cloudState) return undefined; // no Drive configured
+    return cloudState.kind === "ok" ? { tone: "ok", text: "✓ in Google Drive vorhanden" }
+      : cloudState.kind === "missing" ? { tone: "err", text: "✕ in Google Drive nicht gefunden (umbenannt?)" }
       : { tone: "muted", text: "nicht geprüft – Google Drive ist nicht eingehängt" };
   };
 
@@ -1290,7 +1266,7 @@ function App() {
                     {!isTeamClient
                       ? "Trag den neuen Namen über „Bearbeiten“ bei „Cloud-Projektordner“ ein."
                       : config?.admin
-                      ? "Trag den neuen Namen über „Bearbeiten“ bei „Cloud-Projektordner“ (und ggf. die neue Live-Domain) ein – das gilt dann für alle."
+                      ? "Trag den neuen Namen über „Bearbeiten“ bei „Cloud-Projektordner“ ein – das gilt dann für alle."
                       : "Sag einem Admin Bescheid, damit er den neuen Ordnernamen in mandos einträgt."}
                   </p>
                 </div>

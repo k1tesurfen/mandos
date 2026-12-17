@@ -291,7 +291,7 @@ people:
 		t.Errorf("backup %q", backup)
 	}
 	f := mustFile(t, p)
-	folders := map[string]string{"acme": "Acme GmbH", "baker": "baker.de", "cloud": "", "twin": "Acme GmbH"}
+	folders := map[string]string{"acme": "Acme GmbH", "baker": "", "cloud": "", "twin": "Acme GmbH"}
 	if len(f.Customers) != 4 || len(f.Entries) != 5 {
 		t.Fatalf("%+v", f)
 	}
