@@ -9,7 +9,9 @@ import TeamView from "./TeamView";
 import AccessView, { Plan, applyOutcome } from "./AccessView";
 import NewTeamClient, { NewTeamClientArgs } from "./NewTeamClient";
 import ClientCompletion, { Completion, StepKey, freshSteps, judgeSteps } from "./ClientCompletion";
-import { ClientSummary, ConfigInfo, Change, ImportRow, KeyCheck, KeyList, NAME_RE, ScanResult, TeamEntry, isMstudio, needsKeyChoice } from "./types";
+import CustomerPage from "./CustomerPage";
+import InlineName from "./InlineName";
+import { ClientSummary, ConfigInfo, Change, CustomerGroup, ImportRow, KeyCheck, KeyList, NAME_RE, PersonAccess, ScanResult, TeamEntry, groupKey, groupMatches, isMstudio, needsKeyChoice, reaches, serverMatches } from "./types";
 import KeyPicker, { KeyLine, suggestedKey } from "./KeyPicker";
 import TeamEntryEditor from "./TeamEntryEditor";
 import OriginIcon from "./OriginIcon";
@@ -49,8 +51,9 @@ const FIELDS: FieldDef[] = [
 ];
 
 // "new" = a local access just for this Mac ("Neuer Zugang"); "team-new" = an admin's new
-// client for the whole team ("Neuer Kunde").
-type View = "client" | "new" | "team-new" | "import" | "team" | "access" | "config";
+// client for the whole team ("Neuer Kunde"), or another server for addTo. "client" is one
+// server's page; "customer" the page of a customer with several servers.
+type View = "client" | "customer" | "new" | "team-new" | "import" | "team" | "access" | "config";
 
 interface CloudInfo {
   path: string;
@@ -62,7 +65,9 @@ const emptyRecord = (): Record<string, string> =>
   Object.fromEntries(FIELDS.map((f) => [f.key, ""]));
 
 function App() {
-  const [clientList, setClientList] = useState<ClientSummary[]>([]);
+  // The sidebar's data: customers with their servers. A "client" is one server.
+  const [groups, setGroups] = useState<CustomerGroup[]>([]);
+  const clientList: ClientSummary[] = groups.flatMap((g) => g.servers);
   const clients = clientList.map((c) => c.name);
   // Sidebar order. "new" uses the registry's file order (= order added on this Mac);
   // "group" puts the clients only on this Mac first, then the team's, each A–Z.
@@ -78,14 +83,20 @@ function App() {
     try { localStorage.setItem("mandos.sort", m); } catch {}
   };
   const byName = (a: string, b: string) => a.localeCompare(b, "de");
-  const isTeamName = (n: string) => clientList.find((c) => c.name === n)?.origin === "team";
-  const shownClients =
-    sortMode === "new" ? [...clients].reverse()
-    : sortMode === "group" ? [...clients.filter((n) => !isTeamName(n)).sort(byName), ...clients.filter(isTeamName).sort(byName)]
-    : [...clients].sort(byName);
+  const isTeamGroup = (g: CustomerGroup) => g.servers.some((c) => c.origin === "team");
+  const sortedGroups = (() => {
+    const az = (gs: CustomerGroup[]) => [...gs].sort((a, b) => byName(a.name, b.name));
+    return sortMode === "new" ? [...groups].reverse()
+      : sortMode === "group" ? [...az(groups.filter((g) => !isTeamGroup(g))), ...az(groups.filter(isTeamGroup))]
+      : az(groups);
+  })();
+  // The search finds customers and servers, by your name, the team's, domain or target.
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shownGroups = q ? sortedGroups.filter((g) => groupMatches(g, q) || g.servers.some((c) => serverMatches(c, q))) : sortedGroups;
   // Group headings, only in "group" mode and only when both groups exist.
-  const localCount = clients.filter((n) => !isTeamName(n)).length;
-  const showGroups = sortMode === "group" && localCount > 0 && localCount < clients.length;
+  const localCount = shownGroups.filter((g) => !isTeamGroup(g)).length;
+  const showGroups = sortMode === "group" && localCount > 0 && localCount < shownGroups.length;
   // Linked clients whose values differ from the team file: name → changes (from the
   // import dry run). Applied by the next import.
   const [drift, setDrift] = useState<Record<string, Change[]>>({});
@@ -93,6 +104,10 @@ function App() {
   const [view, setView] = useState<View>("config");
   const [selected, setSelected] = useState<string | null>(null);
   const sel = clientList.find((c) => c.name === selected);
+  const [openCustomer, setOpenCustomer] = useState<string | null>(null); // groupKey
+  const customerOf = (name: string | null) => groups.find((g) => g.servers.some((c) => c.name === name));
+  const selGroup = view === "customer" ? groups.find((g) => groupKey(g) === openCustomer) : customerOf(selected);
+  const [addTo, setAddTo] = useState<CustomerGroup | null>(null); // "Server hinzufügen"
 
   const [logs, setLogs] = useState<string>("");
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -125,10 +140,6 @@ function App() {
   const [cfgAdmin, setCfgAdmin] = useState<boolean>(false);
   const [addWordPress, setAddWordPress] = useState<boolean>(true);
 
-  // The client's name (local only — the team file never changes it) is edited in the
-  // same card as the fields. teamNames: linked client → its name in the team file.
-  const [nameDraft, setNameDraft] = useState<string>("");
-  const [teamNames, setTeamNames] = useState<Record<string, string>>({});
   // Admin: the selected team client's entry in the team file (edited right on its page).
   const [teamEntry, setTeamEntry] = useState<TeamEntry | null>(null);
   // The client page shows the data read-only; "Bearbeiten" turns it into the form.
@@ -160,6 +171,24 @@ function App() {
 
   // ---- data loading -------------------------------------------------------
 
+  // The list from the registry. An open page stays open when its server got another name
+  // (a team rename arriving); it closes when the server is gone.
+  const listRef = useRef<ClientSummary[]>([]);
+  const loadList = async (): Promise<ClientSummary[]> => {
+    const gs = await invoke<CustomerGroup[]>("run_json", { args: ["customer", "list", "--json"] });
+    const before = listRef.current;
+    const now = gs.flatMap((g) => g.servers);
+    listRef.current = now;
+    setGroups(gs);
+    setSelected((prev) => {
+      if (!prev) return prev;
+      const id = before.find((c) => c.name === prev)?.id;
+      const same = now.find((c) => (id ? c.id === id : c.name === prev));
+      return same ? same.name : null;
+    });
+    return now;
+  };
+
   const refreshClients = async () => {
     // Team sync FIRST, best effort — no team file / Drive unmounted means nothing to do.
     // What needs no decision (new team clients, changed team fields) is applied right
@@ -167,7 +196,7 @@ function App() {
     try {
       const dryRun = () => invoke<ImportRow[]>("run_json", { args: ["client", "import", "--dry-run", "--json"] });
       let plan = await dryRun();
-      if (!syncing.current && plan.some((r) => r.action === "create" || r.action === "update")) {
+      if (!syncing.current && plan.some((r) => r.action === "create" || r.action === "update" || r.action === "notice")) {
         syncing.current = true;
         try {
           const res = await invoke<ImportRow[]>("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
@@ -175,8 +204,15 @@ function App() {
           if (done.length > 0) {
             log(`\n[Team] Automatisch übernommen: ${done.map((r) => r.action === "created"
               ? `${r.name} (neu)`
-              : `${r.name} (${(r.changes || []).map((c) => c.Key).join(", ")})`).join("; ")}\n`);
+              : `${r.name} (${(r.changes || []).map((c) => c.Key === "name" ? `hieß ${c.From}` : c.Key).join(", ")})`).join("; ")}\n`);
             setSyncTick((n) => n + 1);
+          }
+          // One of your own names had to give way to the team's (or a private client's).
+          const notes = [...new Set(res.filter((r) => r.note && (r.action === "notice" || r.action === "updated")).map((r) => r.note!))];
+          if (notes.length > 0) {
+            log(`\n[Team] ${notes.join("\n[Team] ")}\n`);
+            setResult({ status: "warn", context: "Namen", title: "Ein Name in deiner Liste hat sich geändert",
+              text: <>Im Team wird ein Name jetzt anders benutzt: {notes.map((n) => <span key={n} className="mono small"> {n}.</span>)} Unter dem Stift neben dem Namen kannst du einen neuen eigenen vergeben.</> });
           }
           plan = await dryRun();
         } finally {
@@ -184,25 +220,18 @@ function App() {
         }
       }
       const d: Record<string, Change[]> = {};
-      const tn: Record<string, string> = {};
       for (const r of plan) {
         if (r.action === "update" && r.changes?.length) d[r.name] = r.changes;
-        if ((r.action === "update" || r.action === "unchanged") && r.team_name) tn[r.name] = r.team_name;
       }
       setDrift(d);
-      setTeamNames(tn);
     } catch {
       setDrift({});
-      setTeamNames({});
     }
     // The list AFTER the sync (`client list` would sync silently too, but then this
     // view couldn't say what arrived or reload an open client page).
     try {
-      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
-      setClientList(cl);
+      await loadList();
       setError(null);
-      // Drop a selection that has vanished (e.g. the client was removed).
-      setSelected((prev) => (prev && cl.some((c) => c.name === prev) ? prev : null));
     } catch (err: any) {
       setError(err.toString());
     }
@@ -309,7 +338,7 @@ function App() {
   useEffect(() => {
     if (view === "client" && selected && !isRunning) loadClientFields(selected);
   }, [selected, view, isRunning, syncTick]);
-  useEffect(() => { setNameDraft(selected || ""); setEditing(false); }, [selected]);
+  useEffect(() => { setEditing(false); }, [selected]);
 
   // Safety net for domain changes: Drive is mounted but this client's project folder
   // isn't there (typically renamed to the new domain, mandos not updated yet). Just a
@@ -334,6 +363,11 @@ function App() {
     if (view !== "client" || !selected || isRunning || !keys?.chosen || keys.missing) return;
     if (!keyChecks[selected] && clients.includes(selected)) checkKeys(selected);
   }, [selected, view, isRunning, keys?.chosen, keyChecks, clients.join("|")]);
+  // A customer's page shows your key on every server (checked once per session).
+  useEffect(() => {
+    if (view !== "customer" || !selGroup || isRunning || !keys?.chosen || keys.missing) return;
+    for (const c of selGroup.servers) if (!keyChecks[c.name]) checkKeys(c.name);
+  }, [openCustomer, view, isRunning, keys?.chosen, keyChecks, clients.join("|")]);
   useEffect(() => { if (keyAsk && keyAsk.client !== selected) setKeyAsk(null); }, [selected]);
   const missingFolder = cloudState?.kind === "missing" ? cloudState.folder : null;
 
@@ -444,43 +478,71 @@ function App() {
     const was = (orig[f.key] || "").trim();
     if (cur !== was) changed[f.key] = cur;
   }
-  // Team clients: the access fields belong to the team file (read-only here, admins
-  // change them in "Team-Datei"); only the name is the colleague's own.
+  // Team clients: the access fields belong to the team file (read-only here, admins change
+  // them right here). The names are everyone's own, edited next to the name itself.
   const isTeamClient = sel?.origin === "team";
-  const newName = nameDraft.trim();
-  const nameChanged = !!selected && newName !== selected;
-  const nameOk = !nameChanged || (NAME_RE.test(newName) && !clients.includes(newName));
-  const fieldsDirty = !isTeamClient && Object.keys(changed).length > 0;
-  const dirty = nameChanged || fieldsDirty;
-  const requiredOk = isTeamClient || (fields.ssh || "").trim() !== "";
+  const dirty = !isTeamClient && Object.keys(changed).length > 0;
+  const requiredOk = (fields.ssh || "").trim() !== "";
+
+  const serverNameError = (v: string): string | null =>
+    !NAME_RE.test(v) ? "Nur Kleinbuchstaben, Ziffern und Bindestriche (nicht am Anfang/Ende)."
+    : clients.includes(v) ? `„${v}“ ist bereits vergeben.` : null;
+  const customerNameError = (v: string): string | null =>
+    v.length > 80 ? "Höchstens 80 Zeichen."
+    : groups.some((g) => g !== selGroup && g.name.toLowerCase() === v.toLowerCase()) ? `„${v}“ heißt schon ein anderer Kunde.` : null;
+
+  // Your own name for a server / customer (null = the team's again). Throws when refused.
+  const renameServer = async (v: string | null) => {
+    if (!selected || !sel) return;
+    const id = sel.id;
+    const context = `Name · ${sel.team_name || selected}`;
+    try {
+      log(await invoke<string>("run_sync", { args: ["client", "rename", selected, v ?? "--reset"] }));
+      const now = await loadList();
+      const name = now.find((c) => c.id === id)?.name || selected;
+      setSelected(name);
+      setResult({ status: "ok", context, title: v === null ? `Heißt wieder wie im Team: ${name}` : `Heißt bei dir jetzt ${name}`,
+        text: sel.team_name && v !== null ? `Nur bei dir. „mandos ssh ${sel.team_name}“ funktioniert weiter.` : undefined });
+    } catch (err: any) {
+      log(`${err}\n`);
+      setResult(syncErrorOutcome(context, "Der Name wurde nicht geändert", err));
+      throw err;
+    }
+  };
+  const renameCustomer = async (v: string | null) => {
+    if (!selGroup?.id) return;
+    const context = `Name · ${selGroup.team_name}`;
+    try {
+      log(await invoke<string>("run_sync", { args: ["customer", "rename", selGroup.id, v ?? "--reset"] }));
+      await loadList();
+      setResult({ status: "ok", context, title: v === null ? "Der Kunde heißt wieder wie im Team" : `Der Kunde heißt bei dir jetzt „${v}“`,
+        text: v === null ? undefined : `Nur bei dir. Im Team bleibt es bei „${selGroup.team_name}“.` });
+    } catch (err: any) {
+      log(`${err}\n`);
+      setResult(syncErrorOutcome(context, "Der Name wurde nicht geändert", err));
+      throw err;
+    }
+  };
 
   const saveClient = async () => {
-    if (!selected || !dirty || !requiredOk || !nameOk || isRunning) return;
+    if (!selected || !dirty || !requiredOk || isRunning) return;
     setIsRunning(true);
-    let name = selected;
+    const context = `Kundendaten · ${selected}`;
     try {
-      if (nameChanged) {
-        log(await invoke<string>("run_sync", { args: ["client", "rename", selected, newName] }));
-        name = newName;
-        setSelected(name);
-      }
-      if (fieldsDirty) {
-        const summary = await invoke<string>("save_client", { name, changes: changed });
-        log(`\n${summary}\n`);
-      }
-      await loadClientFields(name);
+      const summary = await invoke<string>("save_client", { name: selected, changes: changed });
+      log(`\n${summary}\n`);
+      await loadClientFields(selected);
       await refreshClients();
       setEditing(false);
-      setResult({ status: "ok", context: `Kundendaten · ${name}`, title: "Die Änderungen sind gespeichert" });
+      setResult({ status: "ok", context, title: "Die Änderungen sind gespeichert" });
     } catch (err: any) {
       log(`\n[Fehler] Speichern fehlgeschlagen: ${err}\n`);
-      setResult(syncErrorOutcome(`Kundendaten · ${name}`, "Die Änderungen wurden nicht gespeichert", err));
+      setResult(syncErrorOutcome(context, "Die Änderungen wurden nicht gespeichert", err));
     } finally {
       setIsRunning(false);
     }
   };
-  const resetClient = () => { setFields(orig); setNameDraft(selected || ""); };
-  const cancelEdit = () => { resetClient(); setEditing(false); };
+  const cancelEdit = () => { setFields(orig); setEditing(false); };
 
   // Admins edit a team client's access fields right here — written to the team file
   // (for everyone), then pulled into this Mac's list at once.
@@ -495,16 +557,10 @@ function App() {
     }
   };
   useEffect(() => { if (view === "client") loadTeamEntry(); }, [view, sel?.id, adminEditsTeam]);
-  // The admin's local rename, run by TeamEntryEditor after the team write.
-  const renameLocal = async () => {
-    if (!selected || !nameChanged) return;
-    log(await invoke<string>("run_sync", { args: ["client", "rename", selected, newName] }));
-    setSelected(newName);
-  };
   const teamSaved = async () => {
     await refreshClients();
     await loadTeamEntry();
-    setSyncTick((n) => n + 1); // reload the fields under the (possibly new) name
+    setSyncTick((n) => n + 1); // reload the fields
     setEditing(false);
   };
 
@@ -540,7 +596,7 @@ function App() {
     const name = confirmRemove;
     setConfirmRemove(null);
     setConfirmInput("");
-    if (selected === name) setSelected(null);
+    if (selected === name) { setSelected(null); setView("config"); }
     await runStream(["client", "remove", name]);
   };
 
@@ -588,6 +644,7 @@ function App() {
 
   const addTeamClient = async (a: NewTeamClientArgs) => {
     const teamName = a.name;
+    const what = a.customer ? "Neuer Server" : "Neuer Kunde";
     const r = await runStream(a.args);
     if (!r || r.code !== 0) return;
     const id = r.output.match(/\(id ([0-9a-f-]{8,})\)/)?.[1];
@@ -596,14 +653,13 @@ function App() {
     let local: ClientSummary | undefined;
     try {
       await invoke("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
-      const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
-      setClientList(cl);
+      const cl = await loadList();
       local = cl.find((c) => (id ? c.id === id : c.name === teamName));
     } catch (err: any) {
       log(`\n[Fehler] ${err}\n`);
     }
     if (!local) {
-      setResult({ status: "warn", context: `Neuer Kunde · ${teamName}`, title: `„${teamName}“ steht in der Team-Datei`,
+      setResult({ status: "warn", context: `${what} · ${teamName}`, title: `„${teamName}“ steht in der Team-Datei`,
         text: "Bei dir ist er noch nicht angekommen (z. B. weil es schon einen Kunden mit diesem Namen gibt). Schau unter „Vom Team importieren“.",
         next: [{ label: "Vom Team importieren", icon: "cloud_download", onClick: () => setView("import") }] });
       return;
@@ -614,17 +670,17 @@ function App() {
     // finds WordPress, domain and Drive folder; unambiguous answers go straight into
     // the team file, the rest is asked on the client's page.
     await scanClient({ client: local.name, teamName, scanTarget: a.scanTarget, port: a.port,
-      phase: "scanning", steps: freshSteps(), auto: [], fresh: [], ask: null });
-    try {
-      const people = await invoke<{ all: boolean }[]>("run_json", { args: ["team", "people", "--json"] });
-      if (!people.some((p) => p.all)) return;
+      phase: "scanning", steps: freshSteps(), auto: [], fresh: [], ask: null, what, sharedFolder: a.customer ? a.customer.cloud_folder : undefined });
+    try { // whoever may reach every client, or every server of this customer, gets a key there
+      const people = await invoke<PersonAccess[]>("run_json", { args: ["team", "people", "--json"] });
+      if (!people.some((p) => reaches(p, undefined, local.customer_id))) return;
     } catch {
       return;
     }
-    const context = `Neuer Kunde · ${teamName}`;
+    const context = `${what} · ${teamName}`;
     const push = async () => {
       setIsRunning(true);
-      setResult(runningOutcome(context, "Schlüssel des Teams werden eingetragen …", "Alle mit Zugang zu allen Kunden bekommen ihren Schlüssel auf diesem Server."));
+      setResult(runningOutcome(context, "Schlüssel des Teams werden eingetragen …", "Wer alle Kunden oder diesen Kunden erreichen darf, bekommt seinen Schlüssel auf diesem Server."));
       try {
         const p = await invoke<Plan>("run_json", { args: ["team", "keys", "apply", "--yes", "--json"] });
         setResult(applyOutcome(context, `„${teamName}“ ist angelegt`, p, push));
@@ -645,8 +701,7 @@ function App() {
   // Pull the team file in at once (after a team write) and reload the page.
   const pullTeam = async () => {
     await invoke("run_json", { args: ["client", "import", "--auto", "--no-probe", "--json"] });
-    const cl = await invoke<ClientSummary[]>("run_json", { args: ["client", "list", "--json"] });
-    setClientList(cl);
+    await loadList();
     setSyncTick((n) => n + 1);
   };
 
@@ -663,7 +718,7 @@ function App() {
   };
 
   const scanClient = async (base: Completion) => {
-    const context = `Neuer Kunde · ${base.client}`;
+    const context = `${base.what || "Neuer Kunde"} · ${base.client}`;
     let c: Completion = { ...base, phase: "scanning", steps: freshSteps(), scan: undefined, auto: [], fresh: [], ask: null, folders: undefined };
     if (!base.scanTarget) { // mStudio without the admin's own login
       setCompletion({ ...c, phase: "review", steps: { ...freshSteps(), reach: { state: "wait", text: "nicht untersucht – kein mStudio-Login eingetragen" } } });
@@ -709,10 +764,12 @@ function App() {
       auto.push(`WordPress ${w.root}`);
       if (w.domain) { set.domain = w.domain; auto.push(`Live-Domain ${w.domain}`); } else ask = "domain";
     } else if (s.searched) ask = "wp";
-    const f = s.cloud || undefined;
+    // Another server of a customer: the Drive folder is the customer's, never the one
+    // that fits this server's domain.
+    const f = base.sharedFolder ? undefined : s.cloud || undefined;
     if (f?.exact) { set.cloud_folder = f.exact; auto.push(`Drive-Ordner „${f.exact}“ ✓`); }
     else if (!ask && f && f.mounted && f.domain) ask = "folder";
-    c = { ...c, phase: "review", scan: s, steps: judgeSteps(s, /:\d+$/.test(base.scanTarget)), ask, folders: f, auto, fresh: Object.keys(set) };
+    c = { ...c, phase: "review", scan: s, steps: judgeSteps(s, /:\d+$/.test(base.scanTarget), undefined, base.sharedFolder), ask, folders: f, auto, fresh: Object.keys(set) };
     try {
       if (Object.keys(set).length) {
         await teamEdit(base.teamName, set);
@@ -737,7 +794,7 @@ function App() {
   const applyCompletion = async (set: Record<string, string>, patch: Partial<Completion>, said: string) => {
     const cur = completion;
     if (!cur) return;
-    const context = `Neuer Kunde · ${cur.client}`;
+    const context = `${cur.what || "Neuer Kunde"} · ${cur.client}`;
     if (Object.keys(set).length === 0) {
       setCompletion({ ...cur, ...patch });
       if (said) setResult({ status: "ok", context, title: said });
@@ -798,8 +855,16 @@ function App() {
     setSelected(name);
     setView("client");
   };
+  // A customer with one server opens that server directly.
+  const selectGroup = (g: CustomerGroup) => {
+    if (isRunning) return;
+    if (g.servers.length === 1) { selectClient(g.servers[0].name); return; }
+    setOpenCustomer(groupKey(g));
+    setView("customer");
+  };
+  const goAddServer = (g?: CustomerGroup) => { if (!isRunning && g?.id) { setAddTo(g); setView("team-new"); } };
   const goNew = () => { if (!isRunning) { setView("new"); } };
-  const goTeamNew = () => { if (!isRunning) { setView("team-new"); } };
+  const goTeamNew = () => { if (!isRunning) { setAddTo(null); setView("team-new"); } };
   const goConfig = () => { if (!isRunning) { setView("config"); } };
   const goImport = () => { if (!isRunning) { setView("import"); } };
   const goTeam = () => { if (!isRunning) { setView("team"); } };
@@ -859,12 +924,13 @@ function App() {
   };
 
   const headerTitle = {
-    client: `Kunde: ${selected}`, new: "Neuer Zugang", "team-new": "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Personen & Schlüssel", config: "Konfiguration",
+    client: `Kunde: ${selected}`, customer: "", new: "Neuer Zugang", "team-new": addTo ? `Server hinzufügen: ${addTo.name}` : "Neuer Kunde", import: "Vom Team importieren", team: "Team-Datei", access: "Personen & Schlüssel", config: "Konfiguration",
   }[view];
   const headerSubtitle = {
     client: "SSH-Zugang und Cloud-Zuordnung dieses Kunden verwalten",
+    customer: "",
     new: "Ein SSH-Zugang nur für dich – kommt nicht in die Team-Datei, niemand sonst sieht ihn",
-    "team-new": "Einen Kunden fürs ganze Team anlegen – alle bekommen ihn automatisch",
+    "team-new": addTo ? "Ein weiterer Server für diesen Kunden – alle bekommen ihn automatisch" : "Einen Kunden fürs ganze Team anlegen – alle bekommen ihn automatisch",
     import: "Die Kunden des Teams in deine lokale Liste übernehmen – jederzeit wiederholbar",
     team: "Die geteilte Liste, aus der alle importieren (nur für Admins)",
     access: "Wer mit welchem Schlüssel auf welche Server darf – Änderungen gelten sofort (nur für Admins)",
@@ -903,33 +969,6 @@ function App() {
     ? <div className="status-badge running"><span className="spinner" />Befehl läuft</div>
     : <div className="status-badge idle"><span className="dot" />Bereit</div>;
 
-  // The client's local name, edited in the client form (every role may rename).
-  const nameField = (
-    <label className="field-row">
-      <span className="field-label">Name<em className="req">*</em></span>
-      <input
-        className="field-input"
-        type="text"
-        value={nameDraft}
-        onChange={(e) => setNameDraft(e.target.value)}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-      />
-      {!nameOk ? (
-        <span className="field-hint error">
-          {NAME_RE.test(newName) ? `„${newName}“ ist bereits vergeben.` : "Nur Kleinbuchstaben, Ziffern und Bindestriche (nicht am Anfang/Ende)."}
-        </span>
-      ) : (
-        <span className="field-hint">
-          {isTeamClient
-            ? `Dein eigener Name für diesen Kunden – gilt nur bei dir, der Team-Import ändert ihn nie.${selected && teamNames[selected] && teamNames[selected] !== selected ? ` Im Team heißt er „${teamNames[selected]}“.` : ""}`
-            : "Nur bei dir. Die ID bleibt – wpsite-Daten bleiben verknüpft."}
-        </span>
-      )}
-    </label>
-  );
-
   return (
     <div className="app-container">
       {/* No title bar: these strips (and the page header) move the window. */}
@@ -952,27 +991,62 @@ function App() {
                 <Icon name="refresh" size={19} />
               </button>
             </div>
-            {clients.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
+            {groups.length > 1 && <SortSwitch mode={sortMode} onChange={chooseSort} />}
+            {clients.length > 1 && (
+              <input className="client-search" type="search" value={query} placeholder="Kunde oder Server suchen" aria-label="Kunde oder Server suchen"
+                onChange={(e) => setQuery(e.target.value)} spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setQuery("");
+                  if (e.key === "Enter" && shownGroups.length === 1) {
+                    const g = shownGroups[0];
+                    const hits = g.servers.filter((c) => serverMatches(c, q));
+                    if (!groupMatches(g, q) && hits.length === 1) selectClient(hits[0].name); else selectGroup(g);
+                  }
+                }} />
+            )}
             <div className="client-well">
             <div className="client-well-scroll">
             <ul className="nav-list">
-              {shownClients.map((name, i) => (
-                <li key={name}>
-                  {showGroups && (i === 0 || i === localCount) && (
-                    <div className="group-heading">{i === 0 ? "Eigene" : "Team"}</div>
-                  )}
-                  <button
-                    className={`nav-item ${view === "client" && selected === name ? "active" : ""}`}
-                    onClick={() => selectClient(name)}
-                    disabled={isRunning}
-                    title={isTeamName(name) ? "Aus dem Team" : "Nur auf diesem Mac"}
-                  >
-                    <span className="client-icon"><OriginIcon team={isTeamName(name)} /></span>
-                    <span className="client-name">{name}</span>
-                    {drift[name] && <span className="drift-dot" title="Weicht vom Team ab – wird beim nächsten Import übernommen" />}
-                  </button>
-                </li>
-              ))}
+              {shownGroups.map((g, i) => {
+                const many = g.servers.length > 1;
+                const active = (view === "client" || view === "customer") && selGroup === g;
+                // The servers show under the open customer, and as search hits.
+                const hits = q && !groupMatches(g, q) ? g.servers.filter((c) => serverMatches(c, q)) : g.servers;
+                const single = many ? undefined : g.servers[0];
+                // Small under the name: the team's name, or the server's when it says more.
+                const sub = g.team_name && g.team_name !== g.name ? g.team_name
+                  : single && single.name !== g.name ? single.name : "";
+                return (
+                  <li key={groupKey(g)}>
+                    {showGroups && (i === 0 || i === localCount) && (
+                      <div className="group-heading">{i === 0 ? "Eigene" : "Team"}</div>
+                    )}
+                    <button
+                      className={`nav-item ${active && (view === "customer" || !many) ? "active" : ""}`}
+                      onClick={() => selectGroup(g)}
+                      disabled={isRunning}
+                      title={isTeamGroup(g) ? "Aus dem Team" : "Nur auf diesem Mac"}
+                    >
+                      <span className="client-icon"><OriginIcon team={isTeamGroup(g)} /></span>
+                      <span className="client-name">{g.name}{sub && <span className="nav-sub">{sub}</span>}</span>
+                      {many && <span className="server-count" title={`${g.servers.length} Server`}>{g.servers.length}</span>}
+                      {g.servers.some((c) => drift[c.name]) && <span className="drift-dot" title="Weicht vom Team ab – wird beim nächsten Import übernommen" />}
+                    </button>
+                    {many && (active || q) && (
+                      <ul className="server-list">
+                        {hits.map((c) => (
+                          <li key={c.id || c.name}>
+                            <button className={`nav-item ${view === "client" && selected === c.name ? "active" : ""}`} onClick={() => selectClient(c.name)} disabled={isRunning}>
+                              <span className="client-name">{c.name}{c.team_name && c.team_name !== c.name && <span className="nav-sub">{c.team_name}</span>}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                );
+              })}
+              {q && shownGroups.length === 0 && groups.length > 0 && <li className="empty-state">Nichts gefunden.</li>}
               {clients.length === 0 && !error && (
                 <li className="empty-state">Noch keine Kunden – importiere die des Teams.</li>
               )}
@@ -1047,7 +1121,7 @@ function App() {
               </button>
             </div>
           )}
-          {!(view === "client" && selected) && (
+          {!(view === "client" && selected) && !(view === "customer" && selGroup) && (
             <header className="content-header" data-tauri-drag-region>
               <div className="header-info" data-tauri-drag-region>
                 <h2 className="current-title" data-tauri-drag-region>{headerTitle}</h2>
@@ -1057,14 +1131,26 @@ function App() {
             </header>
           )}
 
+          {view === "customer" && selGroup && (
+            <CustomerPage key={groupKey(selGroup)} group={selGroup} admin={!!config?.admin} isRunning={isRunning} keys={keys} keyChecks={keyChecks} badge={statusBadge}
+              checkName={customerNameError} onRename={renameCustomer} onOpen={selectClient} onAddServer={() => goAddServer(selGroup)} />
+          )}
+
           {/* ---- Client detail ("Steckbrief") ---- */}
           {view === "client" && selected && (
             <div className="detail">
               <div className="hero" data-tauri-drag-region>
                 <div className="hero-top" data-tauri-drag-region>
                   <div className="hero-id" data-tauri-drag-region>
+                    {selGroup?.id && (
+                      <div className="hero-customer">
+                        {selGroup.servers.length > 1
+                          ? <><button className="hero-link" onClick={() => selectGroup(selGroup)}>‹ {selGroup.name}</button>{selGroup.team_name !== selGroup.name && <span className="orig-name">{selGroup.team_name}</span>}</>
+                          : <>Kunde <InlineName small value={selGroup.name} original={selGroup.team_name} what="Kunde" check={customerNameError} onSave={renameCustomer} disabled={isRunning} /></>}
+                      </div>
+                    )}
                     <h2 className="hero-name" data-tauri-drag-region>
-                      {selected}
+                      <InlineName value={selected} original={sel?.team_name} what="Server" check={serverNameError} onSave={renameServer} disabled={isRunning} />
                       <span className={`origin-badge ${isTeamClient ? "team" : "local"}`}>{isTeamClient ? "aus dem Team" : "nur lokal"}</span>
                     </h2>
                     <div className="hero-meta">
@@ -1088,7 +1174,8 @@ function App() {
                       items={[
                         { label: "SSH-Befehl kopieren", icon: "content_copy", onClick: () => copyText(`mandos ssh ${selected}`).then((ok) => ok && log(`[Kopiert] mandos ssh ${selected}\n`)) },
                         ...(sel?.id ? [{ label: "ID kopieren", icon: "content_copy" as const, onClick: () => copyText(sel.id!).then((ok) => ok && log(`[Kopiert] ${sel.id}\n`)) }] : []),
-                        { label: "Kunde entfernen …", icon: "delete", danger: true, separatorBefore: true, onClick: () => { setConfirmRemove(selected); setConfirmInput(""); } },
+                        ...(config?.admin && selGroup?.id ? [{ label: "Server hinzufügen …", icon: "cloud_add" as const, separatorBefore: true, onClick: () => goAddServer(selGroup) }] : []),
+                        { label: selGroup && selGroup.servers.length > 1 ? "Server entfernen …" : "Kunde entfernen …", icon: "delete", danger: true, separatorBefore: true, onClick: () => { setConfirmRemove(selected); setConfirmInput(""); } },
                       ]}
                     />
                   </div>
@@ -1210,7 +1297,7 @@ function App() {
                   <div className="detail-card-title">Kundendaten</div>
                   {editing ? (
                     <button className="btn-ghost" onClick={cancelEdit} disabled={isRunning}>Abbrechen</button>
-                  ) : (
+                  ) : (!isTeamClient || (adminEditsTeam && teamEntry)) && (
                     <button className="btn-ghost" onClick={() => setEditing(true)} disabled={isRunning}><Icon name="edit" size={15} />Bearbeiten</button>
                   )}
                 </div>
@@ -1242,15 +1329,13 @@ function App() {
 
                 {editing && isTeamClient && adminEditsTeam && teamEntry && (
                   <>
-                    <div className="sub-head"><h4>Bei dir</h4><span>nur auf diesem Mac, der Team-Import ändert ihn nie</span></div>
-                    <div className="field-grid">{nameField}</div>
                     <div className="sub-head">
                       <h4>Zugang &amp; Ablage</h4>
                       <span className="origin-badge team">Team-Datei – gilt für alle</span>
                     </div>
                     <p className="form-hint">
                       Du bist Admin: Änderungen hier landen in der Team-Datei, bei dir sofort und bei allen anderen automatisch, sobald sie mandos öffnen oder wieder nach vorne holen.
-                      {teamEntry.name !== selected && ` Im Team heißt der Kunde „${teamEntry.name}“.`}
+                      {selGroup && selGroup.servers.length > 1 && ` Der Cloud-Projektordner gehört dem Kunden: Er ändert sich auch für ${selGroup.servers.filter((c) => c.name !== selected).map((c) => c.name).join(", ")}.`}
                     </p>
                     <TeamEntryEditor
                       entry={teamEntry}
@@ -1258,45 +1343,28 @@ function App() {
                       log={log}
                       report={setResult}
                       onSaved={teamSaved}
-                      localName={{ from: selected, to: newName, ok: nameOk, rename: renameLocal, reset: () => setNameDraft(selected) }}
                     />
                   </>
                 )}
 
-                {editing && !(isTeamClient && adminEditsTeam && teamEntry) && (
+                {editing && !isTeamClient && (
                   <>
-                    <div className="field-grid">
-                      {nameField}
-                      {isTeamClient
-                        ? FIELDS.flatMap((f) => [
-                            <div className="field-row" key={f.key}>
-                              <span className="field-label">{f.label}</span>
-                              <span className={`field-value ${fields[f.key] ? "" : "empty"}`} title={fields[f.key] || undefined}>{fields[f.key] || "—"}</span>
-                            </div>,
-                            ...(f.key === "ssh" && sel?.port ? [
-                              <div className="field-row" key="port">
-                                <span className="field-label">SSH-Port</span>
-                                <span className="field-value">{sel.port}</span>
-                              </div>,
-                            ] : []),
-                          ])
-                        : FIELDS.map((f) => FieldInput(fields, setFields, f, true))}
-                    </div>
-                    {isTeamClient && (
-                      <p className="form-hint team-managed lock-hint">
-                        <Icon name="lock" size={14} />
-                        {adminEditsTeam
-                          ? "Zugangsdaten kommen aus der Team-Datei – die ist gerade nicht erreichbar (Drive eingehängt?), deshalb hier nur zum Ansehen."
-                          : "SSH-Ziel, Verzeichnis, Domain und Ordner pflegt ein Admin in der Team-Datei – Änderungen kommen automatisch bei dir an."}
-                      </p>
-                    )}
+                    <div className="field-grid">{FIELDS.map((f) => FieldInput(fields, setFields, f, true))}</div>
                     {!requiredOk && <span className="form-hint error">Das SSH-Ziel darf nicht leer sein.</span>}
                     <div className="detail-actions">
-                      <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || !nameOk || isRunning}>
+                      <button className="btn-primary" onClick={saveClient} disabled={!dirty || !requiredOk || isRunning}>
                         Speichern
                       </button>
                     </div>
                   </>
+                )}
+                {isTeamClient && !editing && !(adminEditsTeam && teamEntry) && (
+                  <p className="form-hint team-managed lock-hint">
+                    <Icon name="lock" size={14} />
+                    {adminEditsTeam
+                      ? "Die Daten kommen aus der Team-Datei – die ist gerade nicht erreichbar (Drive eingehängt?), deshalb hier nur zum Ansehen."
+                      : "SSH-Ziel, Verzeichnis, Domain und Ordner pflegt ein Admin in der Team-Datei – Änderungen kommen automatisch bei dir an."}
+                  </p>
                 )}
 
                 {sel?.id && <p className="form-hint mono small">ID {sel.id}</p>}
@@ -1371,7 +1439,7 @@ function App() {
           )}
 
           {view === "team-new" && config?.admin && (
-            <NewTeamClient isRunning={isRunning} mstudioUser={config?.mstudio_user || ""} onAdd={addTeamClient} goLocal={goNew}
+            <NewTeamClient key={addTo?.id || "new"} customer={addTo} isRunning={isRunning} mstudioUser={config?.mstudio_user || ""} onAdd={addTeamClient} goLocal={goNew}
               keys={keys} onChooseKey={chooseKey} goConfig={goConfig} />
           )}
 
@@ -1508,9 +1576,9 @@ function App() {
         <div className="modal-backdrop" onClick={() => setConfirmRemove(null)}>
           <div className="confirm-overlay" onClick={(e) => e.stopPropagation()}>
             <div className="confirm-card">
-              <h3>⚠️ Kunde entfernen</h3>
+              <h3>⚠️ {(customerOf(confirmRemove)?.servers.length || 1) > 1 ? "Server" : "Kunde"} entfernen</h3>
               <p>
-                Du bist dabei, den Kunden <strong>{confirmRemove}</strong> aus deiner Kundenliste zu löschen.
+                Du bist dabei, <strong>{confirmRemove}</strong> aus deiner Kundenliste zu löschen.
               </p>
               <p className="confirm-desc">Der Projektordner in Google Drive bleibt unberührt. Der Eintrag (SSH-Zugang, Cloud-Zuordnung) geht verloren.</p>
               <div className="confirm-form">

@@ -10,7 +10,39 @@ export interface ClientSummary {
   wp_root?: string;
   domain?: string;
   cloud_folder?: string;
+  team_name?: string;   // the team's name (≠ name: you renamed it)
+  customer_id?: string;
+  customer?: string;    // the customer's name as shown here
 }
+
+// `mandos customer list --json`: the sidebar. A client without a customer comes as a
+// group of its own (no id).
+export interface CustomerGroup {
+  id?: string;
+  name: string;        // yours, else the team's
+  team_name?: string;  // none = a private client
+  cloud_folder?: string;
+  servers: ClientSummary[];
+}
+
+// `mandos team customer list --json` ([] = the team file has no customers yet).
+export interface TeamCustomer {
+  id: string;
+  name: string;
+  cloud_folder?: string;
+  servers: string[];
+  problem?: string;
+}
+
+// `mandos team people --json` (what the pages here need of it).
+export interface PersonAccess {
+  name: string;
+  all: boolean;
+  access: { id: string; name: string }[];    // single servers
+  customers: { id: string; name: string }[]; // whole customers
+}
+export const reaches = (p: PersonAccess, server?: string, customer?: string) =>
+  p.all || (!!server && p.access.some((a) => a.id === server)) || (!!customer && p.customers.some((c) => c.id === customer));
 
 export interface Change {
   Key: string;
@@ -41,6 +73,8 @@ export interface TeamEntry {
   cloud_folder?: string;
   problem?: string;
   local_name?: string;
+  customer_id?: string;
+  customer?: string; // the customer's team name
 }
 
 export interface ConfigInfo {
@@ -52,6 +86,21 @@ export interface ConfigInfo {
   mstudio_user: string;
   admin: boolean;
 }
+
+// A customer's servers, the group's key in lists, and what the search looks at.
+export const groupKey = (g: CustomerGroup) => g.id || g.servers[0]?.id || g.name;
+export const serverMatches = (c: ClientSummary, q: string) =>
+  [c.name, c.team_name, c.domain, c.ssh].some((v) => !!v && v.toLowerCase().includes(q));
+export const groupMatches = (g: CustomerGroup, q: string) =>
+  [g.name, g.team_name, g.cloud_folder].some((v) => !!v && v.toLowerCase().includes(q));
+
+// "ksk" → "ksk-2026": neutral server names (a role like -live is wrong after the switch).
+export const suggestServerName = (customer: string, taken: string[]) => {
+  const base = `${customer}-${new Date().getFullYear()}`;
+  let n = base;
+  for (let i = 2; taken.includes(n); i++) n = `${base}-${i}`;
+  return n;
+};
 
 export const NAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 

@@ -9,9 +9,8 @@ import { TeamEntry } from "./types";
 // one checked write, all or nothing — it refuses if the file changed meanwhile); the
 // result card lists what changed. No preview/confirm step: the form itself shows the new
 // values, a second approval only got in the way. onSaved runs afterwards (the app then
-// pulls the change into this Mac's list). On a client's own page the admin's LOCAL name
-// sits in the same form (`localName`) and is renamed after the team write — the team
-// file never learns it.
+// pulls the change into this Mac's list). Names aren't edited here: your own next to the
+// name on the client's page, the team's in "Team-Datei".
 
 export const TEAM_FIELDS: { key: keyof TeamEntry; label: string; placeholder: string }[] = [
   { key: "ssh", label: "SSH-Ziel (Agenturserver)", placeholder: "konto@server.de" },
@@ -41,16 +40,9 @@ interface Props {
   // The result bar (App): saving reports its outcome there, like every action.
   report: (o: Outcome) => void;
   onSaved: () => void | Promise<void>;
-  localName?: {
-    from: string;
-    to: string;
-    ok: boolean;
-    rename: () => Promise<void>;
-    reset: () => void;
-  };
 }
 
-export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved, localName }: Props) {
+export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved }: Props) {
   const origKind: "ssh" | "mstudio" = entry.mstudio ? "mstudio" : "ssh";
   const [draft, setDraft] = useState<Draft>(draftOf(entry));
   const [kind, setKind] = useState<"ssh" | "mstudio">(origKind);
@@ -77,10 +69,9 @@ export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved
     if (t("cloud_folder") !== o("cloud_folder")) a.push("--cloud-folder", t("cloud_folder"));
     return a;
   };
-  const valid = t(kind) !== "" && (noWP || t("wp_root").startsWith("/")) && (localName?.ok ?? true);
+  const valid = t(kind) !== "" && (noWP || t("wp_root").startsWith("/"));
   const teamDirty = editArgs().length > 0;
-  const nameDirty = !!localName && localName.to !== localName.from;
-  const dirty = teamDirty || nameDirty;
+  const dirty = teamDirty;
   const busy = isRunning || saving;
 
   const save = async () => {
@@ -90,23 +81,20 @@ export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved
     const context = `Team-Datei · ${entry.name}`;
     report(runningOutcome(context, "Änderungen werden gespeichert …"));
     try {
-      let changed: Change[] = [];
-      if (teamDirty) {
-        const args = ["team", "edit", entry.name, ...editArgs(), "--json"];
-        changed = await invoke<Change[]>("run_json", { args });
-        log(`$ mandos ${args.join(" ")}\n${changed.map((c) => `  ${c.Key}: ${c.From || "—"} → ${c.To || "—"}`).join("\n") || "  (keine Änderung)"}\n`);
-      }
-      if (nameDirty) await localName!.rename();
+      const args = ["team", "edit", entry.name, ...editArgs(), "--json"];
+      const changed = await invoke<Change[]>("run_json", { args });
+      log(`$ mandos ${args.join(" ")}\n${changed.map((c) => `  ${c.Key}: ${c.From || "—"} → ${c.To || "—"}`).join("\n") || "  (keine Änderung)"}\n`);
       await onSaved();
       const rows = [
-        ...(nameDirty ? [`Name: ${localName!.from} → ${localName!.to} (nur bei dir)`] : []),
         ...changed.map((c) => c.Key === "access_dropped"
           ? `Aus dem Schlüssel-Zugang von ${c.From} entfernt (mStudio läuft über das eigene mStudio-Profil)`
+          : c.Key === "cloud_folder_shared"
+          ? `Derselbe Projektordner gilt auch für ${c.From} (er gehört dem Kunden)`
           : `${FIELD_LABEL[c.Key] || c.Key}: ${c.From || "—"} → ${c.To || "entfernt"}`),
       ];
       const scope = changed.length > 0
-        ? (nameDirty ? "Die Zugangsdaten gelten für alle im Team, der neue Name nur bei dir." : "Das gilt für alle im Team – bei den anderen kommt es automatisch an.")
-        : nameDirty ? "Der neue Name gilt nur bei dir." : "In der Team-Datei stand schon alles so.";
+        ? "Das gilt für alle im Team – bei den anderen kommt es automatisch an."
+        : "In der Team-Datei stand schon alles so.";
       report({ status: "ok", context, title: "Die Änderungen sind gespeichert",
         text: rows.length > 0 ? `${rows.join(" · ")}. ${scope}` : scope });
     } catch (e: any) {
@@ -145,7 +133,7 @@ export default function TeamEntryEditor({ entry, isRunning, log, report, onSaved
       {error && <p className="form-hint error">{error}</p>}
       <div className="detail-actions">
         <button className="btn-primary" onClick={save} disabled={busy || !dirty || !valid}>{saving ? "Wird gespeichert …" : "Speichern"}</button>
-        {dirty && <button className="btn-cancel" onClick={() => { reset(); localName?.reset(); }} disabled={busy}>Verwerfen</button>}
+        {dirty && <button className="btn-cancel" onClick={reset} disabled={busy}>Verwerfen</button>}
       </div>
     </>
   );

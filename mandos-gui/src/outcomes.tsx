@@ -158,6 +158,9 @@ export function describe(args: string[]): Spec {
   if (a === "team" && b === "add") return { context: `Neuer Kunde · ${c}`, running: `„${c}“ wird in die Team-Datei geschrieben …`, ok: `„${c}“ steht jetzt in der Team-Datei`, err: `„${c}“ wurde nicht angelegt` };
   if (a === "team" && b === "rename") return { context: `Team-Datei · ${c}`, running: "Wird umbenannt …", ok: `„${c}“ heißt jetzt „${args[3]}“`, err: `„${c}“ wurde nicht umbenannt` };
   if (a === "team" && b === "remove") return { context: `Team-Datei · ${c}`, running: "Wird aus der Team-Datei entfernt …", ok: `„${c}“ ist aus der Team-Datei entfernt`, err: `„${c}“ wurde nicht entfernt` };
+  if (a === "team" && b === "customer" && c === "rename") return { context: `Team-Datei · ${args[3]}`, running: "Kunde wird umbenannt …", ok: `Der Kunde „${args[3]}“ heißt jetzt „${args[4]}“`, err: `Der Kunde „${args[3]}“ wurde nicht umbenannt` };
+  if (a === "team" && b === "customer" && c === "move") return { context: `Team-Datei · ${args[3]}`, running: "Server wird verschoben …", ok: `„${args[3]}“ gehört jetzt zum Kunden „${args[4]}“`, err: `„${args[3]}“ wurde nicht verschoben` };
+  if (a === "team" && b === "customer" && c === "remove") return { context: `Team-Datei · ${args[3]}`, running: "Kunde wird entfernt …", ok: `Der Kunde „${args[3]}“ ist entfernt`, err: `Der Kunde „${args[3]}“ wurde nicht entfernt` };
   if (a === "team" && b === "assign-ids") return { context: "Team-Datei", running: "IDs werden vergeben …", ok: "Alle Kunden haben jetzt eine ID", err: "Die IDs wurden nicht vergeben" };
   if (a === "team") return { context: "Team-Datei", running: "Team-Datei wird geändert …", ok: "Die Team-Datei ist gespeichert", err: "Die Team-Datei wurde nicht geändert" };
   return { context: `mandos ${args.slice(0, 2).join(" ")}`, running: `mandos ${j} läuft …`, ok: "Der Befehl war erfolgreich", err: "Der Befehl ist fehlgeschlagen" };

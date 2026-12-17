@@ -37,7 +37,7 @@ export default function ImportView({ runStream, isRunning, config, takenNames, g
     try {
       const args = ["client", "import", "--dry-run", "--json"];
       if (includeIgnored) args.push("--include-ignored");
-      const rows = await invoke<ImportRow[]>("run_json", { args });
+      const rows = (await invoke<ImportRow[]>("run_json", { args })).filter((r) => r.action !== "notice");
       setPlan(rows);
       setError(null);
       const c: Record<string, string> = {};
@@ -112,7 +112,7 @@ export default function ImportView({ runStream, isRunning, config, takenNames, g
                   {r.team_name && r.team_name !== r.name && <span className="muted"> (Team: {r.team_name})</span>}
                   {r.ssh && <div className="muted mono">{r.ssh}</div>}
                   {(r.changes || []).map((c) => (
-                    <div key={c.Key} className="mono small">{c.Key}: {c.From || "—"} → {c.To}</div>
+                    <div key={c.Key} className="mono small">{c.Key === "name" ? "Name" : c.Key}: {c.From || "—"} → {c.To}</div>
                   ))}
                   {r.action === "need-mstudio" && (
                     <div className="small">Dein mStudio-Login fehlt. <button className="link-btn" onClick={goConfig}>In der Konfiguration eintragen</button></div>

@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { NAME_RE, TeamEntry, isMstudio } from "./types";
+import { NAME_RE, TeamCustomer, TeamEntry, isMstudio } from "./types";
 import { Outcome } from "./ResultBar";
 import { runningOutcome, syncErrorOutcome } from "./outcomes";
 
@@ -10,10 +10,11 @@ import { runningOutcome, syncErrorOutcome } from "./outcomes";
 // team file AND straight onto the servers (`team keys apply --yes --json`, with the
 // admin's own key) — one click, no separate check/confirm. mandos removes only keys it
 // placed itself and never the admin's own. "Stand prüfen" (`team keys plan --json`) is
-// an optional read-only look at every server.
+// an optional read-only look at every server. Access is per customer (all its servers,
+// future ones too) or per server; before the migration to customers only per server.
 
 interface PersonKey { type: string; fingerprint: string; comment?: string; error?: string; }
-interface Person { name: string; keys: PersonKey[]; all: boolean; access: { id: string; name: string }[]; problem?: string; }
+interface Person { name: string; keys: PersonKey[]; all: boolean; access: { id: string; name: string }[]; customers: { id: string; name: string }[]; problem?: string; }
 interface PlanItem { person?: string; fingerprint: string; type: string; comment?: string; options?: boolean; }
 interface PlanAccount {
   target: string; port?: string; clients: string[]; status: string; error?: string;
@@ -73,6 +74,8 @@ export default function AccessView({ isRunning, log, report }: Props) {
   const [extraKey, setExtraKey] = useState("");
   const [all, setAll] = useState(false);
   const [chosen, setChosen] = useState<Set<string>>(new Set()); // client ids
+  const [customers, setCustomers] = useState<TeamCustomer[]>([]);
+  const [whole, setWhole] = useState<Set<string>>(new Set()); // customer ids
   const [confirmRemove, setConfirmRemove] = useState("");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null); // last look at the servers (check or apply)
@@ -80,11 +83,12 @@ export default function AccessView({ isRunning, log, report }: Props) {
 
   const load = async () => {
     try {
-      const [p, e] = await Promise.all([
+      const [p, e, c] = await Promise.all([
         invoke<Person[]>("run_json", { args: ["team", "people", "--json"] }),
         invoke<TeamEntry[]>("run_json", { args: ["team", "list", "--json"] }),
+        invoke<TeamCustomer[]>("run_json", { args: ["team", "customer", "list", "--json"] }),
       ]);
-      setPeople(p); setEntries(e); setError(null);
+      setPeople(p); setEntries(e); setCustomers(c); setError(null);
       return p;
     } catch (e: any) {
       setError(String(e));
@@ -112,17 +116,23 @@ export default function AccessView({ isRunning, log, report }: Props) {
   };
   const valid = (p: Person) => p.access.filter((a) => !isStale(a.id));
   const stale = (p: Person) => p.access.filter((a) => isStale(a.id));
-  const staleText = (p: Person) => stale(p).map((a) => {
+  const isGone = (customer: string) => !customers.some((c) => c.id === customer);
+  const validCustomers = (p: Person) => p.customers.filter((c) => !isGone(c.id));
+  const hasStale = (p: Person) => stale(p).length > 0 || p.customers.some((c) => isGone(c.id));
+  // Single servers of a ticked customer are part of it, not counted or written again.
+  const singles = (servers: Iterable<string>, customerIds: Set<string>) =>
+    [...servers].filter((id) => !customerIds.has(entries.find((e) => e.id === id)?.customer_id || "-"));
+  const staleText = (p: Person) => [...stale(p).map((a) => {
     const e = entries.find((x) => x.id === a.id);
     return e ? `${e.name} (jetzt mStudio)` : `${a.name || a.id} (nicht mehr in der Team-Datei)`;
-  }).join(", ");
+  }), ...p.customers.filter((c) => isGone(c.id)).map((c) => `Kunde ${c.name || c.id} (nicht mehr in der Team-Datei)`)].join(", ");
 
   const current = people.find((p) => p.name === sel);
   const pick = (p: Person) => {
-    setSel(p.name); setAll(p.all); setChosen(new Set(valid(p).map((a) => a.id)));
+    setSel(p.name); setAll(p.all); setChosen(new Set(valid(p).map((a) => a.id))); setWhole(new Set(validCustomers(p).map((c) => c.id)));
     setExtraKey(""); setConfirmRemove("");
   };
-  const startNew = () => { setSel("+new"); setNewName(""); setNewKey(""); setAll(false); setChosen(new Set()); };
+  const startNew = () => { setSel("+new"); setNewName(""); setNewKey(""); setAll(false); setChosen(new Set()); setWhole(new Set()); };
 
   // Write the team file to the servers (the admin's key) and report what happened.
   const pushKeys = async (context: string, saved: string) => {
@@ -166,15 +176,15 @@ export default function AccessView({ isRunning, log, report }: Props) {
   const accessArgs = (name: string) => {
     const args = ["team", "person", "access", name];
     if (all) args.push("--all");
-    else if (chosen.size === 0) args.push("--none");
-    else args.push(...[...chosen]);
+    else if (chosen.size + whole.size === 0) args.push("--none");
+    else args.push(...[...whole].flatMap((c) => ["--customer", c]), ...singles(chosen, whole));
     return args;
   };
 
   const addPerson = () => {
     const name = newName;
     const steps = [["team", "person", "add", name, newKey.trim()]];
-    if (all || chosen.size > 0) steps.push(accessArgs(name));
+    if (all || chosen.size + whole.size > 0) steps.push(accessArgs(name));
     return run(`Personen · ${name}`, `„${name}“ ist angelegt`, steps, () => refreshAndPick(name));
   };
   const addKey = () => current && run(`Personen · ${current.name}`, "Der Schlüssel ist hinzugefügt",
@@ -192,8 +202,17 @@ export default function AccessView({ isRunning, log, report }: Props) {
     for (const s of siblings(id)) { if (on) next.add(s.id!); else next.delete(s.id!); } // one account = one grant
     setChosen(next);
   };
-  const accessDirty = current && (all !== current.all || (!current.all && stale(current).length > 0) ||
-    (!all && (chosen.size !== valid(current).length || valid(current).some((a) => !chosen.has(a.id)))));
+  const toggleCustomer = (id: string) => {
+    const next = new Set(whole);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setWhole(next);
+    // Unticking takes the customer's single servers along: "off" means off.
+    if (!next.has(id)) setChosen(new Set([...chosen].filter((s) => entries.find((e) => e.id === s)?.customer_id !== id)));
+  };
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const accessDirty = current && (all !== current.all || (!current.all && hasStale(current)) ||
+    (!all && !(same([...whole], validCustomers(current).map((c) => c.id)) &&
+      same(singles(chosen, whole), singles(valid(current).map((a) => a.id), new Set(validCustomers(current).map((c) => c.id)))))));
 
   const check = async () => {
     setChecking(true); setPlan(null);
@@ -219,10 +238,26 @@ export default function AccessView({ isRunning, log, report }: Props) {
   const behind = plan?.accounts.filter((a) => a.status === "ok" && changes(a) > 0 && a.outcome !== "written") || [];
 
   const accessSummary = (p: Person) => {
-    const n = valid(p).length;
-    return p.all ? "alle Kunden" : n === 0 ? "kein Zugang" : `${n} Kunde${n === 1 ? "" : "n"}`;
+    if (p.all) return "alle Kunden";
+    const c = validCustomers(p);
+    const n = singles(valid(p).map((a) => a.id), new Set(c.map((x) => x.id))).length;
+    const parts = [
+      c.length > 0 && `${c.length} Kunde${c.length === 1 ? "" : "n"}`,
+      n > 0 && (customers.length > 0 ? `${n} einzelne${n === 1 ? "r" : ""} Server` : `${n} Kunde${n === 1 ? "" : "n"}`),
+    ].filter(Boolean);
+    return parts.length ? parts.join(" + ") : "kein Zugang";
   };
   const lock = isRunning || busy || checking;
+
+  const serverRow = (e: TeamEntry, covered = false) => {
+    const sib = siblings(e.id!).filter((s) => s.id !== e.id).map((s) => s.name);
+    return (
+      <label key={e.id} className="checkbox-row">
+        <input type="checkbox" checked={covered || chosen.has(e.id!)} disabled={covered} onChange={() => toggle(e.id!)} />
+        <span>{e.name}{sib.length > 0 && <span className="muted small"> – gleicher Server-Zugang wie {sib.join(", ")}</span>}</span>
+      </label>
+    );
+  };
 
   // The client checklist, shared by "Neue Person" and a person's page.
   const accessPicker = (
@@ -230,15 +265,21 @@ export default function AccessView({ isRunning, log, report }: Props) {
       <label className="checkbox-row"><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /><span>Alle Kunden auf Agenturservern – auch künftige</span></label>
       {!all && (
         <div className="access-list">
-          {agentur.map((e) => {
-            const sib = siblings(e.id!).filter((s) => s.id !== e.id).map((s) => s.name);
+          {customers.map((c) => {
+            const servers = agentur.filter((e) => e.customer_id === c.id);
+            if (servers.length === 0 && !whole.has(c.id)) return null; // only mStudio
+            const on = whole.has(c.id);
             return (
-              <label key={e.id} className="checkbox-row">
-                <input type="checkbox" checked={chosen.has(e.id!)} onChange={() => toggle(e.id!)} />
-                <span>{e.name}{sib.length > 0 && <span className="muted small"> – gleicher Server-Zugang wie {sib.join(", ")}</span>}</span>
-              </label>
+              <div key={c.id} className="access-group">
+                <label className="checkbox-row">
+                  <input type="checkbox" checked={on} onChange={() => toggleCustomer(c.id)} />
+                  <span>{c.name}<span className="muted small"> – alle Server, auch künftige</span></span>
+                </label>
+                {servers.length > 0 && <div className="access-servers">{servers.map((e) => serverRow(e, on))}</div>}
+              </div>
             );
           })}
+          {agentur.filter((e) => !customers.some((c) => c.id === e.customer_id)).map((e) => serverRow(e))}
         </div>
       )}
       {mstudioNames.length > 0 && <p className="form-hint">mStudio-Seiten ({mstudioNames.join(", ")}) stehen hier nicht: dort kommt der Zugang über das eigene mStudio-Profil.</p>}
@@ -259,7 +300,7 @@ export default function AccessView({ isRunning, log, report }: Props) {
                 <tr key={p.name} className={sel === p.name ? "selected" : ""} onClick={() => !lock && pick(p)}>
                   <td><strong>{p.name}</strong>{p.problem && <span className="pill pill-invalid" title={p.problem}> Problem</span>}</td>
                   <td className="small">{p.keys.length} Schlüssel{p.keys.some((k) => k.error) && <span className="pill pill-invalid"> defekt</span>}</td>
-                  <td><span className={`pill ${p.all ? "pill-create" : p.access.length ? "pill-update" : ""}`}>{accessSummary(p)}</span></td>
+                  <td><span className={`pill ${p.all ? "pill-create" : p.access.length + p.customers.length ? "pill-update" : ""}`}>{accessSummary(p)}</span></td>
                 </tr>
               ))}
             </tbody>
@@ -289,7 +330,7 @@ export default function AccessView({ isRunning, log, report }: Props) {
           {accessPicker}
           <div className="detail-actions">
             <button className="btn-primary" onClick={addPerson} disabled={lock || !NAME_RE.test(newName) || newKey.trim() === ""}>
-              {all || chosen.size > 0 ? "Anlegen und Schlüssel installieren" : "Anlegen"}
+              {all || chosen.size + whole.size > 0 ? "Anlegen und Schlüssel installieren" : "Anlegen"}
             </button>
             <button className="btn-cancel" onClick={() => setSel(null)} disabled={lock}>Abbrechen</button>
           </div>
@@ -302,7 +343,7 @@ export default function AccessView({ isRunning, log, report }: Props) {
           {current.problem && <p className="form-hint error">Eintrag in der Team-Datei fehlerhaft: {current.problem}. Solange das so ist, ändert mandos auf keinem Server etwas.</p>}
 
           <span className="field-label">Zugang</span>
-          {!current.all && stale(current).length > 0 && (
+          {!current.all && hasStale(current) && (
             <p className="form-hint">Noch eingetragen, bekommt aber keine Schlüssel: {staleText(current)}. Beim Speichern wird das aus der Liste entfernt – auf den Servern ändert sich dadurch nichts.</p>
           )}
           {accessPicker}

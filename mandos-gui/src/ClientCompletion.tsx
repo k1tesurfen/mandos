@@ -22,6 +22,8 @@ export interface Completion {
   auto: string[];     // what was entered automatically (for the note)
   fresh: string[];    // field keys mandos filled in
   ask: "wp" | "domain" | "folder" | null; // the open question
+  what?: string;          // "Neuer Server" | "Neuer Kunde" (the result card's context)
+  sharedFolder?: string;  // another server of a customer: the customer's Drive folder, not up for question
   folders?: FolderSuggest; // the Drive folders for the (chosen) domain
 }
 
@@ -40,7 +42,13 @@ export const freshSteps = (): Record<StepKey, Step> => ({
 const p = (port: string) => port || "22";
 
 // The checklist after the scan, in words.
-export function judgeSteps(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): Record<StepKey, Step> {
+export function judgeSteps(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest, sharedFolder?: string): Record<StepKey, Step> {
+  const r = judge(s, explicitPort, folders);
+  if (sharedFolder) r.cloud = { state: "ok", text: `„${sharedFolder}“ – der Ordner des Kunden` };
+  return r;
+}
+
+function judge(s: ScanResult, explicitPort: boolean, folders?: FolderSuggest): Record<StepKey, Step> {
   const st = freshSteps();
   if (s.reach !== "ok") {
     st.reach = { state: "err", text: explicitPort
@@ -114,6 +122,7 @@ export default function ClientCompletion({ c, isRunning, onApply, onRescan, onDi
     catch { return undefined; }
   };
   const withDomain = async (set: Record<string, string>, dom: string, said: string, base = c.steps) => {
+    if (c.sharedFolder) { await onApply(set, { ask: null, steps: base }, said); return; }
     const f = await folderFor(dom);
     if (f?.exact) set.cloud_folder = f.exact;
     const asks = !!(f && f.mounted && !f.exact);

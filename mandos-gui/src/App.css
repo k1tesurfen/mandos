@@ -1384,3 +1384,59 @@ input[type="radio"]:focus-visible { outline: 2px solid var(--color-main); outlin
 .key-chip { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--text-on-dark-muted); }
 .key-chip svg { opacity: 0.8; }
 .other-keys { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 4px; }
+
+/* ---- Customers with several servers ---- */
+.client-search {
+  margin: 0 4px;   /* as wide as the sort switch above it */
+  min-height: 34px;
+  padding: 7px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-white);
+  font: inherit;
+  font-size: 13px;
+  outline: 1px solid transparent;
+  user-select: text;
+}
+.client-search::placeholder { color: var(--text-on-dark-muted); }
+.client-search:focus { outline-color: rgba(255, 255, 255, 0.45); }
+.client-name .nav-sub { display: block; overflow: hidden; text-overflow: ellipsis; }
+.server-count { font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: var(--radius-pill); background: rgba(255, 255, 255, 0.12); flex-shrink: 0; }
+.nav-item.active .server-count { background: rgba(0, 0, 0, 0.08); }
+.server-list { list-style: none; margin: 2px 0 6px 27px; padding-left: 8px; border-left: 1px solid rgba(255, 255, 255, 0.14); }
+.server-list .nav-item { padding: 7px 14px; font-size: 12.5px; }
+
+/* The team's name next to one's own. */
+.orig-name { font-size: 12px; font-weight: 500; opacity: 0.65; white-space: nowrap; }
+.inline-name { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.name-edit { background: none; border: none; padding: 4px; border-radius: 8px; color: inherit; opacity: 0.55; cursor: pointer; display: inline-grid; place-items: center; align-self: center; }
+.name-edit:hover:not(:disabled) { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+.name-edit:disabled { cursor: not-allowed; }
+.name-input { font: inherit; width: 14em; max-width: 100%; padding: 4px 12px; border: none; border-radius: 10px; background: rgba(255, 255, 255, 0.12); color: var(--color-white); outline: 1px solid rgba(255, 255, 255, 0.35); user-select: text; }
+.inline-name.editing { align-items: center; }
+.name-btn { border: none; border-radius: var(--radius-pill); padding: 6px 14px; font-size: 12px; font-weight: 600; background: var(--color-white); color: var(--color-main); cursor: pointer; }
+.name-btn.ghost { background: transparent; color: var(--color-white); outline: 1px solid rgba(255, 255, 255, 0.3); outline-offset: -1px; }
+.name-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.name-hint { flex-basis: 100%; font-size: 12px; font-weight: 400; color: var(--text-on-dark-muted); }
+.name-hint.error { color: #ff9d94; }
+
+/* The customer above a server's name. */
+.hero-customer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin-bottom: 6px; font-size: 13px; color: var(--text-on-dark-muted); }
+.hero-customer .hero-link { border-bottom: none; color: var(--text-on-dark); }
+.hero-warn { color: #ffc66d; }
+.hero-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.server-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 20px; }
+.server-card { text-align: left; border: none; border-radius: var(--radius-lg); padding: 20px 22px; background: var(--color-bg-pane); box-shadow: var(--shadow-neu); color: var(--text-on-light); font: inherit; font-size: 13px; cursor: pointer; min-width: 0; }
+.server-card:hover:not(:disabled) { outline: 1.5px solid var(--color-main); }
+.server-card-head { display: flex; align-items: baseline; gap: 10px; font-size: 15px; margin-bottom: 12px; }
+.server-card dl { display: grid; grid-template-columns: 105px minmax(0, 1fr); gap: 7px 10px; }
+.server-card dt { font-size: 12px; font-weight: 600; color: var(--text-on-light-muted); }
+.server-card dd { overflow: hidden; text-overflow: ellipsis; }
+.tone-ok { color: var(--res-ok-ink); }
+.tone-warn { color: var(--res-warn-ink); }
+.tone-err { color: var(--res-err-ink); }
+
+/* Access: a customer with its servers. */
+.access-group .access-servers { margin: 2px 0 8px 28px; display: flex; flex-direction: column; gap: 4px; }
