@@ -38,7 +38,7 @@ Customer  ksk                  one Drive folder, one entry in the app's sidebar
 |---|---|---|
 | 1 | Structure | Customer → servers. Only admins add customers and servers to the team file. |
 | 2 | Team file | Servers stay flat under `clients:`; each gets `customer: <uuid>`. New section `customers:`. Existing commands and the CLI contract keep working. |
-| 3 | Drive folder | `cloud_folder` moves to the customer. `client get <server> cloud_folder` still answers it. `domain` stays per server. |
+| 3 | Drive folder | Belongs to the customer. mandos also keeps writing it on each of its servers, so mandos 0.5.1 and the CLI contract keep working. `domain` stays per server. |
 | 4 | Server names | Neutral (`ksk-2026`). The app suggests `<customer>-<year>`. |
 | 5 | Personal names | Everyone may rename customers and servers for themselves. The original is shown small next to it. |
 | 6 | Not renamed = follows | Admin renames reach everyone who has not chosen an own name. |
@@ -47,7 +47,8 @@ Customer  ksk                  one Drive folder, one entry in the app's sidebar
 | 9 | Plain customer name | `mandos ssh ksk` works if ksk has exactly one server. Otherwise: list the servers, exit 1. Never guess. |
 | 10 | Keys | One key per person, as today. Access per customer (including future servers) or per server. |
 | 11 | Backups | `<project>/100_Backup/<server name>/`, each server with its own newest 5 and its own `wp-staging/`. |
-| 12 | Existing backups | Moved once, by one admin, with a wpsite command. |
+| 12 | Existing backups | Moved once with a wpsite command, on the only Mac that uses wpsite. |
+| 15 | No forced update | Colleagues stay on mandos 0.5.1 as long as they like. Only admins must update before the migration. |
 | 13 | Replica address | `<server name>.test`, so two servers of one customer can run side by side. |
 | 14 | Old server ends | Admin removes it from the team file. Its backups stay in the Drive as an archive. |
 
@@ -65,12 +66,14 @@ clients:                       # = servers
     id: 3f2a…                  # existing ids stay
     customer: 7c1e…
     ssh: p1234@old-host.example
+    cloud_folder: ksk.de       # copy, written by mandos (for 0.5.1)
     wp_root: /…
     domain: ksk.de
   ksk-2026:
     id: 91bc…
     customer: 7c1e…
     ssh: p9876@new-host.example
+    cloud_folder: ksk.de
     wp_root: /…
 people:
   anna:
@@ -104,7 +107,7 @@ Personal **customer** names are display text only, so "Sparkasse" is fine.
 
 ### wpsite registry (`wpsite.team.yml`)
 
-Per server: `backup_folder: ksk-2022` and `backup_moved: <timestamp>`.
+Per server: `backup_folder: ksk-2022`.
 
 - No `backup_folder` = the old location, directly in `100_Backup`.
 - wpsite never derives the folder from a name at runtime. A rename alone can therefore
@@ -130,21 +133,21 @@ Lookup order: local name → team name → customer name (decision 9).
 1. **Backup folder.** `client_cloud_dir` appends `backup_folder`. `cloud_available` must
    then check the *project* folder; it now checks the parent, which would be `100_Backup`.
    Backups and `wp-staging/` follow automatically. A `cloud_dir` override stays verbatim.
-2. **New servers** get `backup_folder` when they are registered (first `test`/`backup`),
-   but only once the shared registry says `settings.backup_layout: servers` (set by the
-   first real move, see 4). Before that they use `100_Backup` directly, as today. The
-   folder name is the team name from `mandos team list --ids`; local-only clients use their name.
+2. **New servers** get `backup_folder` when they are registered (first `test`/`backup`):
+   the team name from `mandos team list --ids`; local-only clients use their own name.
 3. **Guard.** If two servers resolve to the same backup folder, every command that writes,
    syncs or prunes in the Drive refuses and names both.
-4. **`wpsite move-backups <server>|--all [--apply]`.** Dry run by default. Moves only
-   timestamp folders and `wp-staging/`; anything else in `100_Backup` stays. Sets
-   `backup_folder` last. `--all` also sets `settings.backup_layout: servers` (so does the
-   first single move). Can be re-run after an interruption. After an admin rename, the
-   same command renames the folder.
-5. **Protection while Drive syncs a move.** Today, a known backup missing from the Drive
-   means "deleted", and sync deletes the local copy. On another Mac the registry can arrive
-   before the moved folders. For 24 h after `backup_moved`, a missing backup is neither
-   deleted locally nor uploaded again; wpsite only reports it.
+4. **`wpsite move-backups <server>|--all [--apply | --undo]`.** Dry run by default. Moves
+   only timestamp folders and `wp-staging/`; anything else in `100_Backup` stays. After an
+   admin rename, the same command renames the folder.
+5. **Safety of the move**, per server:
+   - Starts only when the Drive is mounted and every Drive backup also exists locally
+     (otherwise: `wpsite backup sync` first). So there are two copies of each. Exception:
+     `wp-staging/` is in the Drive only; it is renamed in place, never copied or deleted.
+   - Copies the shared wpsite registry first and writes a log of every move.
+   - Compares file list and sizes before and after. `backup_folder` is written only if they
+     match; otherwise that server is moved back and reported, and the run stops.
+   - Can be re-run after an interruption. `--undo` moves everything back from the log.
 6. **Replica address** `<team name>.test`, multisite subsites `<sub>.<team name>.test`
    (`_ms_local_host` has this form already). `local_host` still wins. The address is
    **recorded at build**; replicas built earlier keep theirs until the next build.
@@ -157,17 +160,16 @@ Lookup order: local name → team name → customer name (decision 9).
 9. **Drive folder switch.** `_backup_track_domain` does nothing when the customer has more
    than one server. It prints a hint instead, and an admin changes the folder by hand.
    This also has to skip its local fallback (`client_set cloud_folder`).
-10. `doctor` reports backups lying in `100_Backup` although their server has moved (written
-    by an outdated wpsite).
-
 ### Phase 2: mandos CLI
 
 1. Parse, write and validate `customers:`, `customer:` and the new `access` form.
 2. `mandos team customer add|rename|remove|list`; `mandos team add … --customer <name>`.
    Removing a customer is refused while it has servers.
-3. `mandos team migrate-customers`: one customer per existing entry (same name), moves
-   `cloud_folder` up. Dry run by default. Entries without a customer keep working and are
-   shown as a customer with one server.
+3. `mandos team migrate-customers [--apply]`: one customer per existing entry (same name),
+   with its `cloud_folder`. Only adds to the team file, removes and renames nothing; keeps a
+   copy of it. Dry run by default. Entries without a customer keep working and are shown as
+   a customer with one server. A changed Drive folder is written to the customer and all its
+   servers in one write.
 4. Import/sync: `team_name`, following renames, name conflicts (see above). Still silent,
    never asks, never writes the team file.
 5. Name lookup in every command that takes a client name.
@@ -184,42 +186,46 @@ Lookup order: local name → team name → customer name (decision 9).
   Drive folder already known. Personal names are edited inline, original shown small.
   *Personen & Schlüssel*: tick a whole customer or single servers.
 - **wpsite.app:** servers grouped by customer, original name shown small.
-- **Migration buttons, admins only** (`admin: true`), shown until the step is done:
-  - mandos.app: "Auf Kunden umstellen" = `team migrate-customers`.
-  - wpsite.app: "Backups umziehen" = `move-backups`, for one customer or all. Available
-    after the first step (wpsite reads the admin flag with `mandos config get admin`).
-  - Two buttons because mandos knows nothing about backups. Each shows the dry run first,
-    asks to confirm that everyone has updated, copies the shared file it changes, then
-    runs and lists the result.
-  - Customer functions ("Server hinzufügen", access per customer) appear only after the
-    first step.
+- **Migration button, admins only:** mandos.app "Auf Kunden umstellen" =
+  `team migrate-customers`: preview, then run. "Server hinzufügen" and access per customer
+  appear afterwards. The backups need no button: that is one command on one Mac.
 
-### Phase 4: rollout
+### Phase 4: rollout (no waiting for colleagues)
 
-The new versions work with the old data. Until an admin starts the migration, team file,
-Drive folders and daily work stay as they are, also next to colleagues on the old version,
-and new clients can be added as today. Only local things change earlier: replica addresses
-(at the next build) and original names next to personal ones.
+Basis: wpsite is installed on **one Mac only**, so no outdated wpsite can interfere. mandos
+updates do not install themselves: the app offers "Update installieren" when it starts, the
+CLI only prints a hint with `mandos version`. So the migrated team file must work with 0.5.1.
 
-1. Release both. Everyone updates mandos and wpsite at their own pace.
-2. Admin checks with the team that **everyone** has updated (the apps cannot know this).
-3. Admin, mandos.app: "Auf Kunden umstellen".
-4. Admin, wpsite.app: "Backups umziehen" for one customer. Check the Drive and a second
-   Mac, then all.
+Tried with the released 0.5.1 and a migrated team file (2026-12-17):
+
+| On 0.5.1 | Result |
+|---|---|
+| Sync, `client list/get`, `cloud path` | Work. New sections are ignored. |
+| A second server | Arrives as a normal client `ksk-2026`. |
+| An admin's `team edit` | Works, keeps the new sections. |
+| `team keys apply` with access per customer in the file | Refuses, changes nothing. |
+
+What colleagues on 0.5.1 miss: grouping by customer, admin renames, original names.
+What **admins** on 0.5.1 must not do: change a customer's Drive folder or a person's access
+(it would overwrite the new form). So every admin updates first.
+
+1. Install both new versions on the wpsite Mac. Update the other admins' mandos.
+2. `wpsite backup sync --all`, then `wpsite move-backups <one server> --apply`. Check the
+   Drive, run a backup and a build, then `--all`.
+3. mandos.app: "Auf Kunden umstellen".
+4. Release mandos. Colleagues update when they like.
 5. Add the first second server.
 
-If someone still runs an old wpsite after step 4, it drops its local copies and writes new
-backups into `100_Backup` directly. The Drive copies are safe, `doctor` finds the stray
-ones, and `move-backups` picks them up. With two servers, `meta.env` tells whose they are.
+Anyone who installs wpsite later gets the new version and starts with the new structure.
 
 ## Tests
 
 - wpsite: two servers in one project folder never see, prune or build each other's backups;
-  move (dry run, interrupted, repeated, foreign files); 24 h protection; guard; rename with
+  move (dry run, interrupted, repeated, size mismatch, undo, foreign files); guard; rename with
   a built replica; two replicas side by side; multisite addresses.
 - mandos: old team file unchanged in behaviour; follow vs. personal name; swapped names;
   every conflict case; lookup order; ambiguous customer name; access per customer against
-  the fake ssh; the released mandos refuses `keys apply` on the new `access` form.
+  the fake ssh; the migrated team file against the released 0.5.1 binary (table above).
 - The contract tests (`cli_test.go`, wpsite's `mandos-stub`) are extended, not changed.
 
 ## Decided on review (2026-12-17)
