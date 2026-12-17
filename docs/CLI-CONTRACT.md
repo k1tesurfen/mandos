@@ -145,7 +145,7 @@ team client in the TEAM file (no admin switch needed), so the next import keeps 
 exit 1 the caller may fall back to `client set` (local only) — but not for a customer with
 several servers (wpsite doesn't call it then).
 
-**After 0.6.0 (behaviour change, coordinated):** `cloud path`/`cloud available` no longer
+**0.6.1 (behaviour change, coordinated):** `cloud path`/`cloud available` no longer
 fall back to `<cloud_base>/<domain>`: the Drive folder is only ever the one set by hand.
 wpsite doesn't derive it from a backup's domain either, and doesn't follow domain changes.
 
