@@ -50,7 +50,7 @@ Each row is a promise: the command name, its arguments, its **stdout** shape, an
 |---|---|---|---|---|
 | `client list` | — | client names, **one per line** | `0` ok | `access_clients` (who has access) |
 | `client list --ids` | — | `id<TAB>name` per line, registry order (ids minted first if missing) | `0` ok | `wclient_list`, `client_orphans`, `migrate-ids` (0.4.0) |
-| `client list --servers` | — | one line per client, **six tab-separated columns**: `id`, local name, team name, customer id, customer name shown, customer's team name. Columns that don't apply are empty (a private client has no team name and no customer) | `0` ok | wpsite `client_servers` (names, siblings, backup folders) and wpsite.app (grouping). Additive after 0.5.1 — see "Names and customers" |
+| `client list --servers` | — | one line per client, **six tab-separated columns**: `id`, local name, team name, customer id, customer name shown, customer's team name. Columns that don't apply are empty (a private client has no team name and no customer) | `0` ok | wpsite `client_servers` (names, siblings, backup folders) and wpsite.app (grouping). Additive in 0.6.0 — see "Names and customers" |
 | `client name <id>` | id | the local name, single line | `0`; no client with that id → stderr + exit `1` | (wpsite: id → name) |
 | `client has <name>` | name | *(none required)* | `0` exists / `1` missing | `access_has`, `require_access` |
 | `client get <name> <key>` | name, key | the field value, single line | `0`; **field missing but client exists → empty stdout + exit `0`**; client not found → stderr + exit `1` | `client_get` (ssh, wp_root, cloud_folder) |
@@ -102,7 +102,7 @@ terminal it runs the wizard. Flags:
 --cloud-folder      --domain               --identity       --no-key
 ```
 
-### Names and customers (after 0.5.1, all additive)
+### Names and customers (0.6.0, all additive)
 
 - **A `<name>` argument** of any command that takes a client accepts, in this order: the
   local name, the team's name (`team_name`), a customer's name when that customer has
