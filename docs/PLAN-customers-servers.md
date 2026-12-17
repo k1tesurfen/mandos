@@ -1,17 +1,16 @@
 # Plan: customers with several servers (mandos + wpsite)
 
-Status: design agreed 2026-12-17, ready to implement. Nothing is built yet. Update this line
-and tick off phases as they are done.
+Status: design agreed 2026-12-17, being implemented. Phases are ticked off below as they are
+done.
 
 ## Start here (for the session that implements this)
 
-**Ask first, neither is answered yet:**
+**Answered by the user (2026-12-17):**
 
-1. Is wpsite really installed on only one Mac, also no second Mac of the user's own? The
-   rollout and the missing protection against outdated wpsite versions depend on it.
-2. Are there other mandos admins (`admin: true`)? They must update before the migration.
-
-Neither blocks building Phase 1.
+1. wpsite is installed on **one Mac only** (no second Mac either). The rollout and the
+   backup move stay as planned.
+2. There **are other mandos admins**. The user updates their mandos together with them,
+   before the migration (Phase 4, step 1).
 
 **Order:** Phase 1 in `~/git/wpsite`, then Phase 2 and 3, then stop. Phase 4 changes the
 real team file and the real Drive: each step only when the user says so. Same for releases
